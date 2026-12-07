@@ -1,0 +1,37 @@
+# Runa
+
+**Runa** (*Latvian: "speech" / "language"*, echoing *rūna* — etched memory) is an open AI architecture and HPC experimentation lab using a **Latvian-native small language model (300M–1B active parameters + Engram conditional memory)** as its real-world testbed.
+
+The goal is twofold: run clean, reproducible iso-FLOP ablations of modern Transformer architectures, and build practical HPC training recipes that squeeze maximum MFU out of mixed GPU clusters (L40S, A100, H200).
+
+## Architecture Ablation Ladder
+
+Each architectural mechanism is added one at a time and benchmarked against the previous rung on the exact same tokenizer, data shards, and FLOP budget using **Bits-Per-Byte (BPB)** and **tokens/sec (MFU)**:
+
+| Rung | Variant | Core Addition | Notes |
+| :--- | :--- | :--- | :--- |
+| `v0` | Baseline | Dense Transformer (`RMSNorm`, `RoPE`, `QK-Norm`, `GQA`, `SwiGLU`) | Rock-solid reference implementation |
+| `v1` | `+MLA` | Multi-Head Latent Attention | Low-rank KV compression + decoupled RoPE to shrink KV cache |
+| `v2` | `+DiffAttn` | Differential Attention | Noise-cancelling attention (v2-style without GroupNorm overhead for FlashAttention speed) |
+| `v3` | `+Looped` | Recurrent-Depth Shared Core | `prelude → looped core × R → coda`; pairs with MLA to keep per-loop KV caches compact |
+| `v4` | `+Engram` | Conditional Memory | DeepSeek-style $O(1)$ hashed $N$-gram lookup tables; **preserves Latvian diacritics** (`ā, č, ē, ģ, ī, ķ, ļ, ņ, š, ū, ž`) during canonicalization |
+
+## Hardware & Systems Targets
+
+* **CPU Dev & Verification:** Tokenizer training, binary shard prep, shape/grad/KV-cache equivalence tests, single-batch overfit, and deterministic resume checks.
+* **L40S / A100 Ablations:** Fast single-node and FSDP2 multi-GPU iso-FLOP comparisons (`150M–300M` active parameters).
+* **H200 Flagship Run:** `300M–1B` active parameters + Engram in `bf16`/`fp8` with `torch.compile`, FSDP2, WSD (Warmup–Stable–Decay) LR schedule, Muon + AdamW hybrid optimization, and `SIGUSR1` preemption-aware SLURM scripts.
+
+## Data & Language Mix
+
+* **~70% Latvian:** `FineWeb-2` (`lvs_Latn`), HPLT, CulturaX / MADLAD-400, Latvian Wikipedia, OPUS EN↔LV parallel corpora.
+* **~30% English & Code:** High-quality English (e.g., FineWeb-Edu) + clean code for cross-lingual reasoning transfer.
+
+## Status & Roadmap
+
+* **Current Status:** `Phase 0 / scaffolding`
+* See [ROADMAP.md](ROADMAP.md) for the full phased plan, directory layout, and hardware matrix.
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).

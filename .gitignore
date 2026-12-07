@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# ML / HPC data, shards, checkpoints, and logs
+data/
+shards/
+checkpoints/
+runs/
+logs/
+wandb/
+tensorboard/
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.npy
+*.npz
+slurm-*.out
+slurm-*.err
+.cache/
+
+# OS & Editors
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*~

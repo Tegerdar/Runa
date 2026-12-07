@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "runa"
+version = "0.1.0"
+description = "Architecture & HPC experimentation lab with a Latvian-native small language model testbed"
+readme = "README.md"
+license = {text = "Apache-2.0"}
+authors = [{name = "Vladislavs Lazdāns"}]
+requires-python = ">=3.11"
+dependencies = [
+    "torch",
+    "tokenizers",
+    "datasets",
+    "safetensors",
+    "numpy",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[project.urls]
+Repository = "https://github.com/Tegerdar/Runa"
+Issues = "https://github.com/Tegerdar/Runa/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
