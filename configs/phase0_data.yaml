@@ -1,0 +1,50 @@
+tokenizer:
+  vocab_size: 32768
+  min_frequency: 2
+  max_docs: 100000
+  special_tokens:
+    - "<|bos|>"
+    - "<|eos|>"
+    - "<|pad|>"
+    - "<|im_start|>"
+    - "<|im_end|>"
+    - "<|fim_prefix|>"
+    - "<|fim_middle|>"
+    - "<|fim_suffix|>"
+
+filtering:
+  min_chars: 100
+  max_chars: 200000
+  nfc_normalize: true
+
+shards:
+  tokens_per_shard: 50000000
+  val_ratio: 0.01
+  seed: 42
+  dtype: "uint16"
+
+sources:
+  - name: "lv_fineweb2"
+    hf_path: "HuggingFaceFW/fineweb-2"
+    hf_name: "lvs_Latn"
+    split: "train"
+    text_field: "text"
+    weight: 0.60
+  - name: "lv_wikipedia"
+    hf_path: "wikimedia/wikipedia"
+    hf_name: "20231101.lv"
+    split: "train"
+    text_field: "text"
+    weight: 0.10
+  - name: "en_fineweb_edu"
+    hf_path: "HuggingFaceFW/fineweb-edu"
+    hf_name: "sample-10BT"
+    split: "train"
+    text_field: "text"
+    weight: 0.20
+  - name: "code_python"
+    hf_path: "codeparrot/codeparrot-clean"
+    hf_name: null
+    split: "train"
+    text_field: "content"
+    weight: 0.10

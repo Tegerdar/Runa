@@ -11,15 +11,17 @@ license = {text = "Apache-2.0"}
 authors = [{name = "Vladislavs Lazdāns"}]
 requires-python = ">=3.11"
 dependencies = [
-    "torch",
+    "numpy",
+    "pyyaml",
     "tokenizers",
     "datasets",
     "safetensors",
-    "numpy",
-    "pyyaml",
 ]
 
 [project.optional-dependencies]
+train = [
+    "torch",
+]
 dev = [
     "pytest",
     "ruff",

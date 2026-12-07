@@ -13,11 +13,11 @@ venv/
 .mypy_cache/
 
 # ML / HPC data, shards, checkpoints, and logs
-data/
-shards/
-checkpoints/
-runs/
-logs/
+/data/
+/shards/
+/checkpoints/
+/runs/
+/logs/
 wandb/
 tensorboard/
 *.pt

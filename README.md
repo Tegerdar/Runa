@@ -29,8 +29,27 @@ Each architectural mechanism is added one at a time and benchmarked against the 
 
 ## Status & Roadmap
 
-* **Current Status:** `Phase 0 / scaffolding`
+* **Current Status:** `Phase 0 / Latvian tokenizer & data pipeline`
 * See [ROADMAP.md](ROADMAP.md) for the full phased plan, directory layout, and hardware matrix.
+
+## Phase 0 Quickstart (CPU)
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+
+# 1. Inspect live FineWeb-2 (lvs_Latn), Latvian Wikipedia, FineWeb-Edu, and Python samples
+.venv/bin/python -m runa.data.inspect_samples --config configs/phase0_data.yaml --samples 3
+
+# 2. Train the 32k Latvian-first BPE tokenizer
+.venv/bin/python -m runa.data.train_tokenizer --config configs/phase0_data.yaml --output data/tokenizer/runa_32k.json
+
+# 3. Benchmark fertility & Engram canonical compression (optionally vs HF tokenizers)
+.venv/bin/python -m runa.data.eval_tokenizer --tokenizer data/tokenizer/runa_32k.json --hf-compare Qwen/Qwen2.5-0.5B
+
+# 4. Build train/val binary token shards + manifest.json
+.venv/bin/python -m runa.data.build_shards --config configs/phase0_data.yaml --tokenizer data/tokenizer/runa_32k.json --output-dir data/shards
+```
 
 ## License
 
