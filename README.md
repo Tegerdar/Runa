@@ -51,6 +51,11 @@ python3 -m venv .venv
 .venv/bin/python -m runa.data.build_shards --config configs/phase0_data.yaml --tokenizer data/tokenizer/runa_32k.json --output-dir data/shards
 ```
 
+## Experiment Log
+
+* Index: [docs/experiments/README.md](docs/experiments/README.md)
+* Latest: [EXP-000 — Phase 0 32k Latvian BPE Tokenizer vs Qwen2.5-0.5B](docs/experiments/000_phase0_tokenizer_benchmark.md) (`1.90` vs `3.40` LV fertility, `4.13` vs `2.31` LV bytes/token, `-21.9%` Engram canonical reduction).
+
 ## License
 
 Licensed under the [Apache License 2.0](LICENSE).
