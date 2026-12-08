@@ -5,7 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
 
+from runa.data.ablate_tokenizer import (
+    compute_weighted_bpt,
+    measure_vocab_utilization,
+    sample_byte_mix,
+    verify_engram_minimal_pairs,
+)
 from runa.data.tokenizer import (
     SPECIAL_TOKENS,
     benchmark_tokenizer,
@@ -131,3 +138,29 @@ def test_engram_canonicalization_preserves_latvian_diacritics() -> None:
     for a, b in minimal_pairs:
         if a in decoded_to_cids and b in decoded_to_cids:
             assert decoded_to_cids[a].isdisjoint(decoded_to_cids[b])
+
+
+def test_ablation_helpers_byte_mix_weighted_bpt_and_utilization() -> None:
+    pools = {
+        "lv": ["māja un Rīga " * 4, "ķirsis un šķūnis " * 4],
+        "en": ["attention is compact " * 4, "latency matters " * 4],
+    }
+    docs, stats = sample_byte_mix(pools, {"lv": 0.6, "en": 0.4}, total_bytes=100)
+    assert len(docs) >= 2
+    assert stats["lv"]["bytes"] >= 60
+    assert stats["en"]["bytes"] >= 40
+
+    with pytest.raises(ValueError, match="exhausted"):
+        sample_byte_mix(pools, {"lv": 1.0}, total_bytes=10_000)
+
+    # Harmonic mean weighted B/tok equals exact total_bytes / total_tokens on target weights.
+    bpt = compute_weighted_bpt({"lv": 4.0, "en": 2.0}, {"lv": 0.5, "en": 0.5})
+    assert bpt == pytest.approx(1.0 / (0.5 / 4.0 + 0.5 / 2.0))
+
+    tok = _train_small_tokenizer()
+    util = measure_vocab_utilization(tok, EMBEDDED_CORPUS[:3])
+    assert 0.0 < util <= 1.0
+
+    id_map, _ = build_engram_canonical_map(tok)
+    assert verify_engram_minimal_pairs(tok, id_map) is True
+

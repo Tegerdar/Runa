@@ -22,7 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", default="configs/phase0_data.yaml", help="Path to YAML config.")
     parser.add_argument(
         "--tokenizer",
-        default="data/tokenizer/runa_32k.json",
+        default="data/tokenizer/runa_49k.json",
         help="Path to trained Runa tokenizer JSON.",
     )
     parser.add_argument("--output-dir", default="data/shards", help="Directory for output shards.")
@@ -33,6 +33,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional local .txt/.jsonl files instead of streaming Hugging Face sources.",
     )
     parser.add_argument("--max-docs", type=int, default=None, help="Maximum documents to shard.")
+    parser.add_argument(
+        "--weight-by",
+        choices=("bytes", "docs"),
+        default=None,
+        help="Weighted stream interleaving mode (defaults to config tokenizer.weight_by).",
+    )
     args = parser.parse_args(argv)
 
     cfg = load_phase0_config(args.config)
@@ -59,7 +65,9 @@ def main(argv: list[str] | None = None) -> int:
         dtype=cfg.shards.dtype,
     )
 
+    weight_by = args.weight_by if args.weight_by is not None else cfg.tokenizer.weight_by
     source_counts: Counter[str] = Counter()
+    source_byte_counts: Counter[str] = Counter()
     if args.local_files:
         doc_stream = (
             ("local", cleaned)
@@ -73,13 +81,15 @@ def main(argv: list[str] | None = None) -> int:
             filter_cfg=cfg.filtering,
             seed=cfg.shards.seed,
             max_docs=args.max_docs,
+            weight_by=weight_by,
         )
 
     processed = 0
     for src_name, cleaned in doc_stream:
         source_counts[src_name] += 1
+        doc_bytes = len(cleaned.encode())
+        source_byte_counts[src_name] += doc_bytes
         token_ids = tokenizer.encode(cleaned, add_special_tokens=False).ids
-        doc_bytes = len(cleaned.encode("utf-8"))
         if is_validation_doc(cleaned, val_ratio=cfg.shards.val_ratio, seed=cfg.shards.seed):
             val_writer.add_document(token_ids, doc_bytes)
         else:
@@ -98,7 +108,9 @@ def main(argv: list[str] | None = None) -> int:
         "tokens_per_shard": cfg.shards.tokens_per_shard,
         "val_ratio": cfg.shards.val_ratio,
         "seed": cfg.shards.seed,
+        "weight_by": weight_by,
         "source_doc_counts": dict(source_counts),
+        "source_byte_counts": dict(source_byte_counts),
         "train": {
             "num_shards": len(train_shards),
             "total_tokens": sum(s["num_tokens"] for s in train_shards),

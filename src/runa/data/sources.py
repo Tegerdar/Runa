@@ -39,9 +39,11 @@ class FilterConfig:
 class TokenizerConfig:
     """Configuration for training the custom BPE tokenizer."""
 
-    vocab_size: int = 32_768
+    vocab_size: int = 49_152
     min_frequency: int = 2
     max_docs: int = 100_000
+    max_bytes: int | None = None
+    weight_by: str = "bytes"
     special_tokens: tuple[str, ...] = (
         "<|bos|>",
         "<|eos|>",
@@ -79,10 +81,16 @@ def load_phase0_config(path: str | Path) -> Phase0Config:
     raw: dict[str, Any] = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
 
     tok_raw = raw.get("tokenizer", {})
+    weight_by = str(tok_raw.get("weight_by", "bytes"))
+    if weight_by not in ("bytes", "docs"):
+        raise ValueError(f"Unsupported tokenizer.weight_by {weight_by!r}; expected 'bytes' or 'docs'.")
+    raw_max_bytes = tok_raw.get("max_bytes")
     tok_cfg = TokenizerConfig(
-        vocab_size=int(tok_raw.get("vocab_size", 32_768)),
+        vocab_size=int(tok_raw.get("vocab_size", 49_152)),
         min_frequency=int(tok_raw.get("min_frequency", 2)),
         max_docs=int(tok_raw.get("max_docs", 100_000)),
+        max_bytes=int(raw_max_bytes) if raw_max_bytes is not None else None,
+        weight_by=weight_by,
         special_tokens=tuple(tok_raw.get("special_tokens", TokenizerConfig.special_tokens)),
     )
 
@@ -182,8 +190,13 @@ def iter_weighted_streams(
     filter_cfg: FilterConfig,
     seed: int = 42,
     max_docs: int | None = None,
+    max_bytes: int | None = None,
+    weight_by: str = "docs",
 ) -> Iterator[tuple[str, str]]:
-    """Interleave multiple text iterators deterministically according to stream weights."""
+    """Interleave multiple text iterators deterministically by doc or UTF-8 byte weights."""
+    if weight_by not in ("docs", "bytes"):
+        raise ValueError(f"Unsupported weight_by {weight_by!r}; expected 'docs' or 'bytes'.")
+
     active: list[tuple[str, Iterator[str], float]] = [
         (name, iter(stream), float(weight))
         for name, stream, weight in streams
@@ -193,11 +206,20 @@ def iter_weighted_streams(
         return
 
     rng = random.Random(seed)
+    bytes_emitted = [0] * len(active)
     yielded = 0
+    yielded_bytes = 0
 
-    while active and (max_docs is None or yielded < max_docs):
-        weights = [item[2] for item in active]
-        idx = rng.choices(range(len(active)), weights=weights, k=1)[0]
+    while (
+        active
+        and (max_docs is None or yielded < max_docs)
+        and (max_bytes is None or yielded_bytes < max_bytes)
+    ):
+        if weight_by == "bytes":
+            idx = min(range(len(active)), key=lambda i: bytes_emitted[i] / active[i][2])
+        else:
+            weights = [item[2] for item in active]
+            idx = rng.choices(range(len(active)), weights=weights, k=1)[0]
         name, stream, _ = active[idx]
 
         # Pull until a document passes filtering or the chosen stream is exhausted.
@@ -206,10 +228,14 @@ def iter_weighted_streams(
                 raw_text = next(stream)
             except StopIteration:
                 active.pop(idx)
+                bytes_emitted.pop(idx)
                 break
 
             cleaned = clean_text(raw_text, filter_cfg)
             if cleaned is not None:
-                yield name, cleaned
+                doc_bytes = len(cleaned.encode())
+                bytes_emitted[idx] += doc_bytes
+                yielded_bytes += doc_bytes
                 yielded += 1
+                yield name, cleaned
                 break

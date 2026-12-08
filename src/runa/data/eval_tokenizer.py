@@ -83,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Benchmark Runa tokenizer efficiency.")
     parser.add_argument(
         "--tokenizer",
-        default="data/tokenizer/runa_32k.json",
+        default="data/tokenizer/runa_49k.json",
         help="Path to Runa tokenizer JSON.",
     )
     parser.add_argument(

@@ -37,7 +37,7 @@ LATVIAN_PRETOKENIZER_PATTERN = (
 
 def train_bpe_tokenizer(
     texts: Iterable[str],
-    vocab_size: int = 32_768,
+    vocab_size: int = 49_152,
     min_frequency: int = 2,
     special_tokens: Sequence[str] = SPECIAL_TOKENS,
 ) -> Tokenizer:

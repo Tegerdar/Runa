@@ -1,7 +1,9 @@
 tokenizer:
-  vocab_size: 32768
+  vocab_size: 49152
   min_frequency: 2
   max_docs: 100000
+  max_bytes: 200000000
+  weight_by: "bytes"
   special_tokens:
     - "<|bos|>"
     - "<|eos|>"

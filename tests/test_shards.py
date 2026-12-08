@@ -28,7 +28,9 @@ from runa.data.sources import (
 
 def test_load_phase0_config() -> None:
     cfg = load_phase0_config("configs/phase0_data.yaml")
-    assert cfg.tokenizer.vocab_size == 32_768
+    assert cfg.tokenizer.vocab_size == 49_152
+    assert cfg.tokenizer.weight_by == "bytes"
+    assert cfg.tokenizer.max_bytes == 200_000_000
     assert cfg.shards.dtype == "uint16"
     assert len(cfg.sources) == 4
     assert sum(s.weight for s in cfg.sources) == pytest.approx(1.0)
@@ -168,3 +170,43 @@ def test_token_shard_reader_shift_and_rank_partition(tmp_path: Path) -> None:
 
     assert len(rank_chunks) == len(all_pairs)
     assert set(rank_chunks) == {tuple(x.tolist()) for x, _ in all_pairs}
+
+
+def test_byte_weighted_streams_balances_unequal_doc_lengths() -> None:
+    filt = FilterConfig(min_chars=10, max_chars=1_000, nfc_normalize=True)
+    doc_a = "a" * 50
+    doc_b = "b" * 250
+
+    def make_streams():
+        return [
+            ("short", iter([doc_a] * 200), 0.7),
+            ("long", iter([doc_b] * 200), 0.3),
+        ]
+
+    run_1 = list(
+        iter_weighted_streams(
+            make_streams(),
+            filt,
+            seed=42,
+            max_bytes=5_000,
+            weight_by="bytes",
+        )
+    )
+    run_2 = list(
+        iter_weighted_streams(
+            make_streams(),
+            filt,
+            seed=42,
+            max_bytes=5_000,
+            weight_by="bytes",
+        )
+    )
+    assert run_1 == run_2
+
+    bytes_short = sum(len(t.encode()) for name, t in run_1 if name == "short")
+    bytes_long = sum(len(t.encode()) for name, t in run_1 if name == "long")
+    total_bytes = bytes_short + bytes_long
+    assert total_bytes >= 5_000
+    assert abs(bytes_short / total_bytes - 0.7) <= 0.05
+    assert abs(bytes_long / total_bytes - 0.3) <= 0.05
+
