@@ -17,6 +17,9 @@ source "${SLURM_SUBMIT_DIR:-$PWD}/slurm/cluster.env"
 source "$VENV_PATH/bin/activate"
 mkdir -p logs "$BEEGFS_ROOT/phase0b/exp003"
 
+export NCCL_P2P_DISABLE="${NCCL_P2P_DISABLE:-1}"
+export NCCL_IB_DISABLE="${NCCL_IB_DISABLE:-1}"
+
 if [[ -f "$HF_TOKEN_FILE" ]]; then
   export HF_TOKEN
   HF_TOKEN="$(cat "$HF_TOKEN_FILE")"
@@ -40,10 +43,17 @@ VLLM_ARGS=(
   --max-model-len "$MAX_MODEL_LEN"
   --trust-remote-code
 )
+if [[ "$TP_SIZE" -gt 1 ]]; then
+  VLLM_ARGS+=(--disable-custom-all-reduce)
+fi
 case "${MODEL,,}" in
   *gemma-4*) VLLM_ARGS+=(--reasoning-parser gemma4) ;;
   *qwen4*) VLLM_ARGS+=(--reasoning-parser qwen4) ;;
 esac
+if [[ -n "${VLLM_EXTRA_ARGS:-}" ]]; then
+  read -r -a _EXTRA_ARR <<< "$VLLM_EXTRA_ARGS"
+  VLLM_ARGS+=("${_EXTRA_ARR[@]}")
+fi
 
 vllm serve "${VLLM_ARGS[@]}" &
 VLLM_PID=$!
