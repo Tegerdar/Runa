@@ -20,7 +20,8 @@ dependencies = [
 
 [project.optional-dependencies]
 data = [
-    "datatrove",
+    "datatrove[processing]",
+    "spacy",
     "pyarrow",
     "httpx",
 ]
