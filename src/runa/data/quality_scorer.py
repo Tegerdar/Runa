@@ -10,6 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from runa.data.stage_sources import iter_records
+
 LV_QUALITY_RUBRIC_PROMPT = """\
 You are grading a Latvian text document for training a high-capability language model.
 Score from 0 to 5:
@@ -88,19 +90,14 @@ def _cmd_judge(args: argparse.Namespace) -> int:
             done_count = sum(1 for line in handle if line.strip())
 
     docs: list[str] = []
-    with in_path.open("r", encoding="utf-8") as handle:
-        for idx, line in enumerate(handle):
-            line = line.strip()
-            if not line:
-                continue
-            if idx < done_count:
-                continue
-            record = json.loads(line)
-            text = record.get(args.text_field)
-            if isinstance(text, str):
-                docs.append(text[: args.max_chars])
-            if args.limit and (done_count + len(docs)) >= args.limit:
-                break
+    for idx, record in enumerate(iter_records(in_path)):
+        if idx < done_count:
+            continue
+        text = record.get(args.text_field)
+        if isinstance(text, str):
+            docs.append(text[: args.max_chars])
+        if args.limit and (done_count + len(docs)) >= args.limit:
+            break
 
     def _grade(doc_text: str) -> tuple[str, int | None]:
         prompt = LV_QUALITY_RUBRIC_PROMPT.format(text=doc_text)
@@ -233,15 +230,10 @@ def _cmd_score(args: argparse.Namespace) -> int:
         batch.clear()
 
     with (
-        Path(args.input).open("r", encoding="utf-8") as in_f,
         mid_path.open("w", encoding="utf-8") as mid_f,
         hq_path.open("w", encoding="utf-8") as hq_f,
     ):
-        for line in in_f:
-            line = line.strip()
-            if not line:
-                continue
-            rec = json.loads(line)
+        for rec in iter_records(args.input):
             if isinstance(rec.get(args.text_field), str):
                 batch.append(rec)
             if len(batch) >= args.batch_size:

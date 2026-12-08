@@ -1,16 +1,26 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=runa_vllm_l40s
+#SBATCH --partition=gpu
 #SBATCH --nodes=1
-#SBATCH --gres=gpu:l40s:2
-#SBATCH --cpus-per-task=16
-#SBATCH --mem=96G
+#SBATCH --ntasks=1
+#SBATCH --gres=gpu:2
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=64G
 #SBATCH --time=12:00:00
 #SBATCH --signal=B:USR1@120
 #SBATCH --output=logs/slurm-%x-%j.out
 
 set -euo pipefail
+module purge
+
 source "${SLURM_SUBMIT_DIR:-$PWD}/slurm/cluster.env"
 source "$VENV_PATH/bin/activate"
+mkdir -p logs
+
+if [[ -f "$HF_TOKEN_FILE" ]]; then
+  export HF_TOKEN
+  HF_TOKEN="$(cat "$HF_TOKEN_FILE")"
+fi
 
 MODEL="${1:-Qwen/Qwen4-35B-A3B-FP8}"
 TP_SIZE="${2:-2}"

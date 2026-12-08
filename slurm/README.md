@@ -1,0 +1,85 @@
+# SLURM Cluster Runbook (Phase 0B)
+
+Target cluster: **SLURM + BeeGFS HPC Cluster**
+- Partitions: `cpu` and `gpu` (`24:00:00` max walltime; `2× NVIDIA L40S` 46 GB GPUs per GPU node, local `/scratch` NVMe RAID, shared BeeGFS home).
+- Billing: `1 CPU core-hr = 1 Core H`, `1 GPU-hr = 12 Core H`.
+
+## 1. One-Time Cluster Setup
+
+1. **Pull latest repo & copy gitignored Phase 0A tokenizer artifacts from your local machine:**
+   ```bash
+   # On your local machine:
+   rsync -avP <local-repo>/data/tokenizer/runa_49k.json \
+              <local-repo>/data/tokenizer/runa_49k_val_holdout.jsonl \
+              <username>@<cluster-login-host>:~/Runa/data/tokenizer/
+   ```
+
+2. **Create Python 3.12 `.venv` via `uv` on the cluster login node (CUDA 12.4/12.8 compatible):**
+   ```bash
+   cd ~/Runa && git pull
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+   export PATH="$HOME/.local/bin:$PATH"
+   uv venv --python 3.12 .venv
+   source .venv/bin/activate
+   uv pip install -e ".[data,train,dev]" huggingface_hub transformers accelerate vllm
+   pytest -q
+   ```
+
+3. **Save Hugging Face token (for gated datasets/models like CulturaX, Gemma-3, StarCoder):**
+   ```bash
+   hf auth login
+   ```
+
+4. **Create `slurm/cluster.env` (gitignored):**
+   ```bash
+   cp slurm/cluster.env.example slurm/cluster.env
+   # Verify your active SLURM account and update SLURM_ACCOUNT in slurm/cluster.env:
+   sacctmgr show assoc user="$USER" format=account%30,partition%15,qos%20
+   ```
+
+## 2. Smoke Test Before Full Corpus Runs (Recommended)
+
+Run a small `5,000`-doc test per Latvian web source first to verify staging → dedup → hygiene/decontam end-to-end for `< 5 Core H`:
+
+```bash
+jid0=$(./slurm/submit.sh --parsable --time=00:30:00 slurm/00_stage_sources.sbatch --buckets latvian_web --max-docs 5000)
+jid1=$(./slurm/submit.sh --parsable --dependency=afterok:$jid0 --cpus-per-task=8 --mem=32G --time=00:30:00 slurm/01_dedup_lv.sbatch)
+./slurm/submit.sh --dependency=afterok:$jid1 --array=0-1 --time=00:20:00 slurm/02_hygiene_decontam.sbatch
+```
+
+## 3. Full Phase 0B Execution Order
+
+Submit everything through `./slurm/submit.sh` (sources `slurm/cluster.env` and passes `--account="$SLURM_ACCOUNT"`):
+
+1. **Stage raw Latvian web Parquets (`FineWeb-2`, `HPLT2.0`, `CulturaX`, `MADLAD-400`):**
+   ```bash
+   jid0=$(./slurm/submit.sh --parsable slurm/00_stage_sources.sbatch --buckets latvian_web)
+   ```
+2. **Global MinHash-LSH dedup + Gopher filters (runs locally on 1 fat `cpu` node with `/scratch`):**
+   ```bash
+   jid1=$(./slurm/submit.sh --parsable --dependency=afterok:$jid0 slurm/01_dedup_lv.sbatch)
+   ```
+3. **Latvian diacritic/repetition hygiene + 13-gram decontamination (8-way CPU array):**
+   ```bash
+   jid2=$(./slurm/submit.sh --parsable --dependency=afterok:$jid1 slurm/02_hygiene_decontam.sbatch)
+   ```
+4. **EXP-003 Synthetic Generator Bake-Off (`2× L40S`, run after `lv_clean` has docs):**
+   ```bash
+   ./slurm/submit.sh slurm/03b_exp003_bakeoff.sbatch Qwen/Qwen4-35B-A3B-FP8 2 low lv_synth_textbook
+   ./slurm/submit.sh slurm/03b_exp003_bakeoff.sbatch google/gemma-3-27b-it 2 none lv_synth_textbook
+   ```
+5. **Distilled Quality Classifier (`judge` 80k → `train` mDeBERTa → `score` into `lv_web_mid` / `lv_web_hq`):**
+   ```bash
+   jid3=$(./slurm/submit.sh --parsable --dependency=afterok:$jid2 slurm/04_quality_distill_and_score.sbatch judge)
+   jid4=$(./slurm/submit.sh --parsable --dependency=afterok:$jid3 --gres=gpu:1 --cpus-per-task=4 --mem=32G slurm/04_quality_distill_and_score.sbatch train)
+   jid5=$(./slurm/submit.sh --parsable --dependency=afterok:$jid4 --gres=gpu:1 --cpus-per-task=4 --mem=32G slurm/04_quality_distill_and_score.sbatch score)
+   ```
+6. **Synthetic Latvian Amplification (`array=0-2` across the 3 L40S nodes):**
+   ```bash
+   ./slurm/submit.sh --dependency=afterok:$jid5 slurm/05_synthetic_lv_array.sbatch lv_synth_textbook "$HOME/runa_data/phase0b/lv_scored/lv_web_mid.jsonl"
+   ```
+7. **Stage Curated / EN / Code + Build `RUNA0001` Binary Shards:**
+   ```bash
+   ./slurm/submit.sh slurm/00_stage_sources.sbatch --buckets latvian_curated english code
+   ./slurm/submit.sh slurm/06_build_domain_shards.sbatch lv_web_hq "$HOME/runa_data/phase0b/lv_scored/lv_web_hq.jsonl"
+   ```

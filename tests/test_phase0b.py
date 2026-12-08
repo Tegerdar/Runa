@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import json
+import sys
+import types
 from itertools import islice
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
 from runa.data.build_domain_shards import build_domain_shards
 from runa.data.decontaminate import Decontaminator
+from runa.data.decontaminate import main as decontaminate_main
+from runa.data.dedup_datatrove import _resolve_pooled_input_dir, build_dedup_stages
 from runa.data.hygiene import LatvianHygieneConfig, passes_latvian_hygiene
+from runa.data.hygiene import main as hygiene_main
 from runa.data.quality_scorer import parse_rubric_score
 from runa.data.shards import (
     DomainPoolSpec,
@@ -21,6 +27,11 @@ from runa.data.shards import (
     open_shard_tokens,
     read_shard_header,
     write_shard,
+)
+from runa.data.stage_sources import (
+    extract_source_record,
+    iter_records,
+    write_parquet_shards,
 )
 from runa.data.synthetic_lv import format_recipe_prompt, verify_synthetic_lv_output
 from runa.data.tokenizer import SPECIAL_TOKENS, save_tokenizer, train_bpe_tokenizer
@@ -250,3 +261,222 @@ def test_build_domain_shards_end_to_end(tmp_path: Path) -> None:
     assert hdr.num_tokens == arr.size
     assert int(arr[0]) == manifest["bos_id"]
     assert int(arr[-1]) == manifest["eos_id"]
+
+
+def test_extract_source_record_variants() -> None:
+    plain = extract_source_record(
+        {"text": "  Šodien Rīgā līst lietus.  ", "url": "https://example.lv", "lid_score": 0.92},
+        text_field="text",
+        source_name="lv_fineweb2",
+        doc_idx=7,
+    )
+    assert plain == {
+        "id": "lv_fineweb2:7",
+        "text": "Šodien Rīgā līst lietus.",
+        "source": "lv_fineweb2",
+        "url": "https://example.lv",
+        "lid_score": 0.92,
+    }
+
+    hplt = extract_source_record(
+        {"text": "Latvijas daba ir skaista.", "language_score": 0.88},
+        text_field="text",
+        source_name="lv_hplt2",
+        doc_idx=1,
+    )
+    assert hplt is not None and hplt["lid_score"] == pytest.approx(0.88)
+
+    opus = extract_source_record(
+        {"translation": {"en": "Good morning", "lv": "Labrīt"}},
+        text_field="translation",
+        source_name="lv_opus",
+        doc_idx=3,
+    )
+    assert opus is not None and opus["text"] == "EN: Good morning\nLV: Labrīt"
+    assert opus["lid_score"] is None
+
+    assert (
+        extract_source_record({"text": "   "}, text_field="text", source_name="x", doc_idx=0)
+        is None
+    )
+    assert (
+        extract_source_record(
+            {"translation": {"en": "Hello", "lv": ""}},
+            text_field="translation",
+            source_name="lv_opus",
+            doc_idx=0,
+        )
+        is None
+    )
+
+
+def test_write_parquet_shards_and_iter_records_sharding(tmp_path: Path) -> None:
+    records = [
+        {"id": f"src:{i}", "text": f"Teksts {i} Rīgā", "source": "src", "url": "", "lid_score": 0.9}
+        for i in range(7)
+    ]
+    pq_dir = tmp_path / "staged"
+    meta = write_parquet_shards(records, pq_dir, rows_per_file=2)
+    assert meta["docs"] == 7
+    assert len(meta["files"]) == 4
+    assert (pq_dir / "stage_meta.json").exists()
+
+    # Single parquet file + single JSONL file reads.
+    first_pq = list(iter_records(pq_dir / "part_00000.parquet"))
+    assert [r["id"] for r in first_pq] == ["src:0", "src:1"]
+
+    jsonl_path = tmp_path / "single.jsonl"
+    jsonl_path.write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n",
+        encoding="utf-8",
+    )
+    jsonl_w0 = list(iter_records(jsonl_path, worker_id=0, num_workers=2))
+    jsonl_w1 = list(iter_records(jsonl_path, worker_id=1, num_workers=2))
+    assert [r["id"] for r in jsonl_w0] == ["src:0", "src:2", "src:4", "src:6"]
+    assert [r["id"] for r in jsonl_w1] == ["src:1", "src:3", "src:5"]
+
+    # Directory reads sharded across 3 workers form a disjoint complete union.
+    dir_workers = [list(iter_records(pq_dir, worker_id=w, num_workers=3)) for w in range(3)]
+    seen_ids = [r["id"] for batch in dir_workers for r in batch]
+    assert len(seen_ids) == 7
+    assert set(seen_ids) == {f"src:{i}" for i in range(7)}
+
+
+def test_hygiene_and_decontam_cli_over_parquet_dir(tmp_path: Path) -> None:
+    good_a = (
+        "Šodien Rīgā un visā Latvijā pētnieki pārbauda jaunus valodas modeļus ar bagātīgu "
+        "latviešu vārdu krājumu, locījumiem un precīzām diakritiskajām zīmēm ikdienas tekstos."
+    )
+    good_b = (
+        "Latvijas Universitātes un Rīgas Tehniskās universitātes zinātnieki izstrādā atvērtus "
+        "datorlingvistikas rīkus, kas palīdz apstrādāt plašus latviešu valodas korpusus."
+    )
+    bench_doc = (
+        "Šis kontroljautājums pārbauda valodas izpratni par Daugavas tiltiem un Rīgas "
+        "arhitektūru deviņpadsmitajā gadsimtā dažādos vēsturiskos avotos un hronikās."
+    )
+    bad_ascii = (
+        "Sodien Riga un visa Latvija petnieki parbauda jaunus valodas modelus ar bagatigu "
+        "latviesu vardu krajumu un pareizrakstibas noteikumiem ikdienas darba."
+    )
+
+    dedup_dir = tmp_path / "lv_dedup"
+    write_parquet_shards(
+        [
+            {"id": "0", "text": good_a, "source": "s", "url": "", "lid_score": 0.95},
+            {"id": "1", "text": bad_ascii, "source": "s", "url": "", "lid_score": 0.95},
+            {"id": "2", "text": good_b, "source": "s", "url": "", "lid_score": 0.95},
+            {"id": "3", "text": bench_doc, "source": "s", "url": "", "lid_score": 0.95},
+        ],
+        dedup_dir,
+        rows_per_file=2,
+    )
+
+    ref_jsonl = tmp_path / "ref_holdout.jsonl"
+    ref_jsonl.write_text(json.dumps({"text": bench_doc}, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    kept_texts: list[str] = []
+    for worker_id in range(2):
+        hyg_out = tmp_path / f"hyg_{worker_id}.jsonl"
+        clean_out = tmp_path / f"clean_{worker_id}.jsonl"
+        assert (
+            hygiene_main(
+                [
+                    "--input",
+                    str(dedup_dir),
+                    "--output",
+                    str(hyg_out),
+                    "--worker-id",
+                    str(worker_id),
+                    "--num-workers",
+                    "2",
+                ]
+            )
+            == 0
+        )
+        assert (
+            decontaminate_main(
+                [
+                    "--input",
+                    str(hyg_out),
+                    "--output",
+                    str(clean_out),
+                    "--ref-jsonl",
+                    str(ref_jsonl),
+                ]
+            )
+            == 0
+        )
+        for line in clean_out.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                kept_texts.append(json.loads(line)["text"])
+
+    assert set(kept_texts) == {good_a, good_b}
+
+
+def test_dedup_pooled_input_dir_and_stages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dir_a = tmp_path / "fineweb2"
+    dir_b = tmp_path / "hplt2"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    work_dir = tmp_path / "work"
+
+    assert _resolve_pooled_input_dir([str(dir_a)], str(work_dir)) == str(dir_a)
+
+    pooled = Path(_resolve_pooled_input_dir([str(dir_a), str(dir_b)], str(work_dir)))
+    assert pooled == work_dir / "pooled_inputs"
+    links = sorted(pooled.iterdir())
+    assert [p.name for p in links] == ["00_fineweb2", "01_hplt2"]
+    assert links[0].resolve() == dir_a.resolve()
+    assert links[1].resolve() == dir_b.resolve()
+
+    class _StubStep:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    fake_dedup = types.ModuleType("datatrove.pipeline.dedup")
+    fake_dedup.MinhashDedupBuckets = _StubStep  # type: ignore[attr-defined]
+    fake_dedup.MinhashDedupCluster = _StubStep  # type: ignore[attr-defined]
+    fake_dedup.MinhashDedupFilter = _StubStep  # type: ignore[attr-defined]
+    fake_dedup.MinhashDedupSignature = _StubStep  # type: ignore[attr-defined]
+
+    fake_minhash = types.ModuleType("datatrove.pipeline.dedup.minhash")
+    fake_minhash.MinhashConfig = _StubStep  # type: ignore[attr-defined]
+
+    fake_filters = types.ModuleType("datatrove.pipeline.filters")
+    fake_filters.GopherQualityFilter = _StubStep  # type: ignore[attr-defined]
+    fake_filters.GopherRepetitionFilter = _StubStep  # type: ignore[attr-defined]
+
+    fake_readers = types.ModuleType("datatrove.pipeline.readers")
+    fake_readers.ParquetReader = _StubStep  # type: ignore[attr-defined]
+
+    fake_writers = types.ModuleType("datatrove.pipeline.writers")
+    fake_writers.ParquetWriter = _StubStep  # type: ignore[attr-defined]
+
+    for mod_name, mod in (
+        ("datatrove", types.ModuleType("datatrove")),
+        ("datatrove.pipeline", types.ModuleType("datatrove.pipeline")),
+        ("datatrove.pipeline.dedup", fake_dedup),
+        ("datatrove.pipeline.dedup.minhash", fake_minhash),
+        ("datatrove.pipeline.filters", fake_filters),
+        ("datatrove.pipeline.readers", fake_readers),
+        ("datatrove.pipeline.writers", fake_writers),
+    ):
+        monkeypatch.setitem(sys.modules, mod_name, mod)
+
+    stages = build_dedup_stages(
+        input_parquet_dirs=[str(dir_a), str(dir_b)],
+        work_dir=str(work_dir),
+        output_dir=str(tmp_path / "out"),
+    )
+    assert len(stages) == 4
+    assert stages[0][0].kwargs == {
+        "data_folder": str(pooled),
+        "glob_pattern": "**/*.parquet",
+    }
+    assert stages[3][0].kwargs == {
+        "data_folder": str(pooled),
+        "glob_pattern": "**/*.parquet",
+    }

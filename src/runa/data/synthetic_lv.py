@@ -15,6 +15,7 @@ from runa.data.hygiene import (
     latvian_diacritic_ratio,
     passes_latvian_hygiene,
 )
+from runa.data.stage_sources import iter_records
 
 RECIPE_PROMPTS: dict[str, str] = {
     "lv_synth_textbook": (
@@ -108,17 +109,12 @@ def call_vllm_generate(
 
 def _load_source_docs(path: Path, text_field: str, limit: int | None) -> list[str]:
     docs: list[str] = []
-    with path.open("r", encoding="utf-8") as handle:
-        for line in handle:
-            line = line.strip()
-            if not line:
-                continue
-            record = json.loads(line)
-            val = record.get(text_field)
-            if isinstance(val, str):
-                docs.append(val)
-            if limit is not None and len(docs) >= limit:
-                break
+    for record in iter_records(path):
+        val = record.get(text_field)
+        if isinstance(val, str):
+            docs.append(val)
+        if limit is not None and len(docs) >= limit:
+            break
     return docs
 
 

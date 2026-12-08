@@ -9,6 +9,22 @@ from typing import Any
 import yaml
 
 
+def _resolve_pooled_input_dir(input_parquet_dirs: list[str], work_dir: str) -> str:
+    if len(input_parquet_dirs) == 1:
+        return input_parquet_dirs[0]
+
+    pooled_dir = Path(work_dir) / "pooled_inputs"
+    pooled_dir.mkdir(parents=True, exist_ok=True)
+    for child in pooled_dir.iterdir():
+        if child.is_symlink() or child.is_file():
+            child.unlink()
+    for idx, src in enumerate(input_parquet_dirs):
+        src_path = Path(src).resolve()
+        link_path = pooled_dir / f"{idx:02d}_{src_path.name}"
+        link_path.symlink_to(src_path, target_is_directory=True)
+    return str(pooled_dir)
+
+
 def build_dedup_stages(
     input_parquet_dirs: list[str],
     work_dir: str,
@@ -38,15 +54,12 @@ def build_dedup_stages(
     buckets_dir = f"{work_dir}/buckets"
     remove_ids_dir = f"{work_dir}/remove_ids"
 
-    readers = [ParquetReader(data_folder=p) for p in input_parquet_dirs]
-    if len(readers) == 1:
-        reader_step: Any = readers[0]
-    else:
-        reader_step = readers
+    data_folder = _resolve_pooled_input_dir(input_parquet_dirs, work_dir)
+    reader = ParquetReader(data_folder=data_folder, glob_pattern="**/*.parquet")
 
     # Stage 1: compute MinHash signatures over pooled Latvian sources.
     stage1 = [
-        *(readers if isinstance(reader_step, list) else [reader_step]),
+        reader,
         MinhashDedupSignature(output_folder=sigs_dir, config=minhash_cfg, language="lav_Latn"),
     ]
     # Stage 2: bucket signatures for candidate duplicate pairs.
@@ -67,7 +80,7 @@ def build_dedup_stages(
     ]
     # Stage 4: filter duplicates + apply standard Gopher quality/repetition heuristics.
     stage4 = [
-        *(readers if isinstance(reader_step, list) else [reader_step]),
+        ParquetReader(data_folder=data_folder, glob_pattern="**/*.parquet"),
         MinhashDedupFilter(input_folder=remove_ids_dir),
         GopherRepetitionFilter(language="lav_Latn"),
         GopherQualityFilter(language="lav_Latn"),
@@ -91,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tasks", type=int, default=64, help="Parallel datatrove tasks.")
     parser.add_argument("--workers", type=int, default=32, help="Local workers or SLURM max jobs.")
     parser.add_argument("--partition", default="cpu", help="SLURM partition if --executor slurm.")
+    parser.add_argument("--account", default=None, help="SLURM account if --executor slurm.")
     parser.add_argument("--time", default="12:00:00", help="SLURM walltime per stage.")
     args = parser.parse_args(argv)
 
@@ -119,6 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         from datatrove.executor import SlurmPipelineExecutor
 
+        sbatch_args = {"account": args.account} if args.account else None
         prev = None
         for idx, pipeline in enumerate(stages, 1):
             executor = SlurmPipelineExecutor(
@@ -129,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
                 partition=args.partition,
                 job_name=f"runa_dedup_s{idx}",
                 logging_dir=f"{args.work_dir}/logs/stage_{idx}",
+                sbatch_args=sbatch_args,
                 depends=prev,
             )
             executor.run()

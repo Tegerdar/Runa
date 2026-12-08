@@ -10,6 +10,8 @@ import unicodedata
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
+from runa.data.stage_sources import iter_records
+
 _WORD_RE = re.compile(r"[^\W_]+", flags=re.UNICODE)
 
 
@@ -83,11 +85,15 @@ def _iter_jsonl_texts(path: Path, text_field: str) -> Iterable[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Decontaminate JSONL corpus via 13-gram hashing.")
-    parser.add_argument("--input", required=True, help="Input JSONL path.")
+    parser = argparse.ArgumentParser(
+        description="Decontaminate JSONL/Parquet corpus via 13-gram hashing."
+    )
+    parser.add_argument("--input", required=True, help="Input JSONL, Parquet, or directory.")
     parser.add_argument("--output", required=True, help="Decontaminated output JSONL path.")
-    parser.add_argument("--text-field", default="text", help="JSON field containing document text.")
+    parser.add_argument("--text-field", default="text", help="Record field containing text.")
     parser.add_argument("--ngram-size", type=int, default=13, help="Word shingle size.")
+    parser.add_argument("--worker-id", type=int, default=0, help="Worker index for sharded reads.")
+    parser.add_argument("--num-workers", type=int, default=1, help="Total workers for sharded reads.")
     parser.add_argument(
         "--ref-jsonl",
         nargs="*",
@@ -124,15 +130,12 @@ def main(argv: list[str] | None = None) -> int:
     dropped = 0
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    with (
-        Path(args.input).open("r", encoding="utf-8") as in_f,
-        out_path.open("w", encoding="utf-8") as out_f,
-    ):
-        for line in in_f:
-            line = line.strip()
-            if not line:
-                continue
-            record = json.loads(line)
+    with out_path.open("w", encoding="utf-8") as out_f:
+        for record in iter_records(
+            args.input,
+            worker_id=args.worker_id,
+            num_workers=args.num_workers,
+        ):
             text = record.get(args.text_field)
             if not isinstance(text, str):
                 continue

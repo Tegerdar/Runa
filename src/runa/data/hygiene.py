@@ -9,6 +9,8 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+from runa.data.stage_sources import iter_records
+
 LATVIAN_DIACRITICS: frozenset[str] = frozenset("āčēģīķļņšūžĀČĒĢĪĶĻŅŠŪŽ")
 
 
@@ -89,11 +91,15 @@ def passes_latvian_hygiene(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Filter Latvian JSONL documents by hygiene rules.")
-    parser.add_argument("--input", required=True, help="Input JSONL path.")
+    parser = argparse.ArgumentParser(
+        description="Filter Latvian JSONL/Parquet documents by hygiene rules."
+    )
+    parser.add_argument("--input", required=True, help="Input JSONL, Parquet, or directory.")
     parser.add_argument("--output", required=True, help="Filtered output JSONL path.")
-    parser.add_argument("--text-field", default="text", help="JSON field containing text.")
+    parser.add_argument("--text-field", default="text", help="Record field containing text.")
     parser.add_argument("--lid-field", default="lid_score", help="Optional fastText score field.")
+    parser.add_argument("--worker-id", type=int, default=0, help="Worker index for sharded reads.")
+    parser.add_argument("--num-workers", type=int, default=1, help="Total workers for sharded reads.")
     args = parser.parse_args(argv)
 
     cfg = LatvianHygieneConfig()
@@ -103,16 +109,13 @@ def main(argv: list[str] | None = None) -> int:
 
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    with (
-        Path(args.input).open("r", encoding="utf-8") as in_f,
-        out_path.open("w", encoding="utf-8") as out_f,
-    ):
-        for line in in_f:
-            line = line.strip()
-            if not line:
-                continue
+    with out_path.open("w", encoding="utf-8") as out_f:
+        for record in iter_records(
+            args.input,
+            worker_id=args.worker_id,
+            num_workers=args.num_workers,
+        ):
             total += 1
-            record = json.loads(line)
             text = record.get(args.text_field)
             if not isinstance(text, str):
                 reasons["missing_text"] += 1
