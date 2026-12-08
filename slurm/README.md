@@ -25,7 +25,7 @@ Target cluster: **SLURM + BeeGFS HPC Cluster**
    pytest -q
    ```
 
-3. **Save Hugging Face token (for gated datasets/models like CulturaX, Gemma-3, StarCoder):**
+3. **Save Hugging Face token (for gated datasets like CulturaX, FLORES+, StarCoder):**
    ```bash
    hf auth login
    ```
@@ -66,7 +66,8 @@ Submit everything through `./slurm/submit.sh` (sources `slurm/cluster.env` and p
 4. **EXP-003 Synthetic Generator Bake-Off (`2× L40S`, run after `lv_clean` has docs):**
    ```bash
    ./slurm/submit.sh slurm/03b_exp003_bakeoff.sbatch Qwen/Qwen4-35B-A3B-FP8 2 low lv_synth_textbook
-   ./slurm/submit.sh slurm/03b_exp003_bakeoff.sbatch google/gemma-3-27b-it 2 none lv_synth_textbook
+   ./slurm/submit.sh slurm/03b_exp003_bakeoff.sbatch google/gemma-4-26B-A4B-it 2 none lv_synth_textbook
+   ./slurm/submit.sh slurm/03b_exp003_bakeoff.sbatch utter-project/EuroLLM-22B-Instruct-2512 1 none lv_synth_textbook
    ```
 5. **Distilled Quality Classifier (`judge` 80k → `train` mDeBERTa → `score` into `lv_web_mid` / `lv_web_hq`):**
    ```bash

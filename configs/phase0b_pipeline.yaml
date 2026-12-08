@@ -98,7 +98,10 @@ synthetic_lv:
     - model: "Qwen/Qwen4-35B-A3B-FP8"
       reasoning_effort: "low"
       tensor_parallel_size: 2
-    - model: "google/gemma-3-27b-it"
+    - model: "google/gemma-4-26B-A4B-it"
+      reasoning_effort: null
+      tensor_parallel_size: 2
+    - model: "utter-project/EuroLLM-22B-Instruct-2512"
       reasoning_effort: null
       tensor_parallel_size: 1
   recipes:
