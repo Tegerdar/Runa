@@ -11,11 +11,12 @@ from typing import Any
 
 import numpy as np
 import pytest
+import yaml
 
 from runa.data.build_domain_shards import build_domain_shards
 from runa.data.decontaminate import Decontaminator
 from runa.data.decontaminate import main as decontaminate_main
-from runa.data.dedup_datatrove import _resolve_pooled_input_dir, build_dedup_stages
+from runa.data.dedup_datatrove import LV_STOP_WORDS, _resolve_pooled_input_dir, build_dedup_stages
 from runa.data.hygiene import LatvianHygieneConfig, passes_latvian_hygiene
 from runa.data.hygiene import main as hygiene_main
 from runa.data.quality_scorer import parse_rubric_score
@@ -480,3 +481,11 @@ def test_dedup_pooled_input_dir_and_stages(
         "data_folder": str(pooled),
         "glob_pattern": "**/*.parquet",
     }
+    assert stages[3][3].kwargs["stop_words"] == LV_STOP_WORDS
+    assert stages[3][3].kwargs["min_stop_words"] == 2
+
+
+def test_phase0b_pipeline_yaml_hplt2_config() -> None:
+    cfg = yaml.safe_load(Path("configs/phase0b_pipeline.yaml").read_text(encoding="utf-8"))
+    hplt2 = next(s for s in cfg["sources"]["latvian_web"] if s["name"] == "lv_hplt2")
+    assert hplt2["hf_name"] == "lvs_Latn"

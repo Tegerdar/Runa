@@ -118,7 +118,14 @@ def main(argv: list[str] | None = None) -> int:
 
         for spec in args.hf_benchmarks:
             repo_id, hf_name, split = spec.split(":")
-            ds = load_dataset(repo_id, hf_name or None, split=split)
+            try:
+                ds = load_dataset(repo_id, hf_name or None, split=split)
+            except ValueError:
+                ds = load_dataset(
+                    repo_id,
+                    data_files={split: f"{split}/{hf_name}.jsonl"},
+                    split=split,
+                )
             texts = [
                 " ".join(str(v) for v in row.values() if isinstance(v, str))
                 for row in ds

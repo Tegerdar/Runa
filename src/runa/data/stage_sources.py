@@ -200,11 +200,16 @@ def _iter_hf_staged_records(spec: dict[str, Any], max_docs: int | None) -> Itera
 
     source_name = str(spec["name"])
     text_field = str(spec.get("text_field", "text"))
+    kwargs: dict[str, Any] = {
+        "split": spec.get("split", "train"),
+        "streaming": True,
+    }
+    if spec.get("data_files"):
+        kwargs["data_files"] = spec["data_files"]
     ds = load_dataset(
         spec["hf_path"],
         spec.get("hf_name") or None,
-        split=spec.get("split", "train"),
-        streaming=True,
+        **kwargs,
     )
     emitted = 0
     for idx, row in enumerate(ds):
@@ -243,6 +248,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--rows-per-file", type=int, default=100_000, help="Rows per Parquet shard.")
     parser.add_argument("--overwrite", action="store_true", help="Re-stage existing sources.")
+    parser.add_argument(
+        "--skip-unavailable",
+        action="store_true",
+        help="Warn and continue if a source fails to load (e.g. gated or unavailable).",
+    )
     args = parser.parse_args(argv)
 
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8")) or {}
@@ -251,27 +261,40 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("No sources matched the requested --buckets / --sources filters.")
 
     out_root = Path(args.output_dir)
+    ok_count = 0
+    failed_sources: list[str] = []
     for bucket, spec in selected:
         source_name = str(spec["name"])
         target_dir = out_root / bucket / source_name
         meta_path = target_dir / "stage_meta.json"
         if meta_path.exists() and not args.overwrite:
             print(f"[stage] Skipping {bucket}/{source_name} (stage_meta.json exists).")
+            ok_count += 1
             continue
 
         print(
             f"[stage] Streaming {bucket}/{source_name} "
             f"({spec['hf_path']} / {spec.get('hf_name')} / {spec.get('split', 'train')}) -> {target_dir}"
         )
-        meta = write_parquet_shards(
-            _iter_hf_staged_records(spec, max_docs=args.max_docs),
-            output_dir=target_dir,
-            rows_per_file=args.rows_per_file,
-        )
+        try:
+            meta = write_parquet_shards(
+                _iter_hf_staged_records(spec, max_docs=args.max_docs),
+                output_dir=target_dir,
+                rows_per_file=args.rows_per_file,
+            )
+        except Exception as exc:
+            if not args.skip_unavailable:
+                raise
+            print(f"[stage] WARNING: skipping {bucket}/{source_name}: {exc}")
+            failed_sources.append(f"{bucket}/{source_name}")
+            continue
+        ok_count += 1
         print(
             f"[stage] Finished {bucket}/{source_name}: "
             f"{meta['docs']:,} docs, {len(meta['files'])} files, {meta['bytes'] / 1e6:.2f} MB"
         )
+    if ok_count == 0 and failed_sources:
+        raise RuntimeError(f"All selected sources failed to stage: {failed_sources}")
     return 0
 
 

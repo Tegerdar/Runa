@@ -13,7 +13,7 @@ sources:
       text_field: "text"
     - name: "lv_hplt2"
       hf_path: "HPLT/HPLT2.0_cleaned"
-      hf_name: "lav_Latn"
+      hf_name: "lvs_Latn"
       split: "train"
       text_field: "text"
     - name: "lv_culturax"

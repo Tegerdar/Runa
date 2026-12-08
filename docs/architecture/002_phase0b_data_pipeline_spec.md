@@ -19,7 +19,7 @@ Rather than building a toy Phase 0 dataset first, Phase 0B engineers the **flags
 
 | Bucket | Target Share | Sources | Role |
 | :--- | :--- | :--- | :--- |
-| **Latvian Web** | Core LV base | `HuggingFaceFW/fineweb-2` (`lvs_Latn`), `HPLT/HPLT2.0_cleaned` (`lav_Latn`), `uonlp/CulturaX` (`lv`), `allenai/MADLAD-400` (`lv`) | Combined prior to global MinHash-LSH dedup |
+| **Latvian Web** | Core LV base | `HuggingFaceFW/fineweb-2` (`lvs_Latn`), `HPLT/HPLT2.0_cleaned` (`lvs_Latn`), `uonlp/CulturaX` (`lv`), `allenai/MADLAD-400` (`lv`) | Combined prior to global MinHash-LSH dedup |
 | **Latvian Curated** | Cooldown-capped | `wikimedia/wikipedia` (`20231101.lv`), OPUS `EN↔LV` parallel corpora | Reserved for WSD Cooldown, capped at `≤3.0` epochs |
 | **Latvian Synthetic** | `10B–30B+` tokens | Grounded rewrites/reasoning/Q&A from LV web, EN-Edu, and Python code | Breaks the raw Latvian web token ceiling |
 | **English** | `20%` overall | `HuggingFaceFW/fineweb-edu` (`sample-100BT`), `mlfoundations/dclm-baseline-1.0` | Cross-lingual reasoning & world knowledge |

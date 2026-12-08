@@ -8,6 +8,45 @@ from typing import Any
 
 import yaml
 
+LV_STOP_WORDS: frozenset[str] = frozenset(
+    {
+        "un",
+        "ir",
+        "ar",
+        "no",
+        "par",
+        "kas",
+        "lai",
+        "bet",
+        "kā",
+        "arī",
+        "vai",
+        "pie",
+        "uz",
+        "ja",
+        "tas",
+        "tā",
+        "nav",
+        "bija",
+        "būs",
+        "var",
+        "ka",
+        "es",
+        "mēs",
+        "viņš",
+        "viņa",
+    }
+)
+
+
+def _resolve_datatrove_lv_lang() -> str:
+    try:
+        from datatrove.utils.typeshelper import Languages
+
+        return str(getattr(Languages, "latvian", "lv"))
+    except ImportError:
+        return "lv"
+
 
 def _resolve_pooled_input_dir(input_parquet_dirs: list[str], work_dir: str) -> str:
     if len(input_parquet_dirs) == 1:
@@ -56,11 +95,12 @@ def build_dedup_stages(
 
     data_folder = _resolve_pooled_input_dir(input_parquet_dirs, work_dir)
     reader = ParquetReader(data_folder=data_folder, glob_pattern="**/*.parquet")
+    lv_lang = _resolve_datatrove_lv_lang()
 
     # Stage 1: compute MinHash signatures over pooled Latvian sources.
     stage1 = [
         reader,
-        MinhashDedupSignature(output_folder=sigs_dir, config=minhash_cfg, language="lav_Latn"),
+        MinhashDedupSignature(output_folder=sigs_dir, config=minhash_cfg, language=lv_lang),
     ]
     # Stage 2: bucket signatures for candidate duplicate pairs.
     stage2 = [
@@ -82,8 +122,12 @@ def build_dedup_stages(
     stage4 = [
         ParquetReader(data_folder=data_folder, glob_pattern="**/*.parquet"),
         MinhashDedupFilter(input_folder=remove_ids_dir),
-        GopherRepetitionFilter(language="lav_Latn"),
-        GopherQualityFilter(language="lav_Latn"),
+        GopherRepetitionFilter(language=lv_lang),
+        GopherQualityFilter(
+            language=lv_lang,
+            stop_words=LV_STOP_WORDS,
+            min_stop_words=2,
+        ),
         ParquetWriter(output_folder=output_dir, compression="zstd"),
     ]
     return [stage1, stage2, stage3, stage4]
