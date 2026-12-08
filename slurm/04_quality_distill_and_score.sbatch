@@ -26,6 +26,7 @@ MODE="${1:-score}"  # judge | train | score
 IN_PATH="${2:-$BEEGFS_ROOT/phase0b/lv_clean}"
 JUDGE_MODEL="${3:-Qwen/Qwen4-35B-A3B-FP8}"
 PORT="${4:-8000}"
+MAX_MODEL_LEN="${MAX_MODEL_LEN:-8192}"
 
 VLLM_PID=""
 cleanup() {
@@ -37,18 +38,39 @@ trap cleanup EXIT USR1
 
 if [[ "$MODE" == "judge" ]]; then
   if ! curl -sf "http://127.0.0.1:${PORT}/health" >/dev/null; then
-    vllm serve "$JUDGE_MODEL" \
-      --host 127.0.0.1 \
-      --port "$PORT" \
-      --tensor-parallel-size 2 \
-      --gpu-memory-utilization 0.92 &
+    VLLM_ARGS=(
+      "$JUDGE_MODEL"
+      --host 127.0.0.1
+      --port "$PORT"
+      --tensor-parallel-size 2
+      --gpu-memory-utilization 0.92
+      --max-model-len "$MAX_MODEL_LEN"
+      --trust-remote-code
+    )
+    case "${JUDGE_MODEL,,}" in
+      *gemma-4*) VLLM_ARGS+=(--reasoning-parser gemma4) ;;
+      *qwen4*) VLLM_ARGS+=(--reasoning-parser qwen4) ;;
+    esac
+
+    vllm serve "${VLLM_ARGS[@]}" &
     VLLM_PID=$!
-    for _ in $(seq 1 120); do
+
+    READY=0
+    for _ in $(seq 1 450); do
       if curl -sf "http://127.0.0.1:${PORT}/health" >/dev/null; then
+        READY=1
         break
+      fi
+      if ! kill -0 "$VLLM_PID" 2>/dev/null; then
+        echo "ERROR: vLLM exited before becoming healthy." >&2
+        exit 1
       fi
       sleep 2
     done
+    if [[ "$READY" -ne 1 ]]; then
+      echo "ERROR: Timed out waiting for vLLM /health on port ${PORT}." >&2
+      exit 1
+    fi
   fi
 
   python -m runa.data.quality_scorer judge \

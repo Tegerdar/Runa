@@ -29,21 +29,42 @@ RECIPE="${4:-lv_synth_textbook}"
 INPUT_PATH="${5:-$BEEGFS_ROOT/phase0b/lv_clean}"
 SAMPLES="${6:-200}"
 PORT="${7:-8000}"
+MAX_MODEL_LEN="${MAX_MODEL_LEN:-8192}"
 
-vllm serve "$MODEL" \
-  --host 127.0.0.1 \
-  --port "$PORT" \
-  --tensor-parallel-size "$TP_SIZE" \
-  --gpu-memory-utilization 0.92 &
+VLLM_ARGS=(
+  "$MODEL"
+  --host 127.0.0.1
+  --port "$PORT"
+  --tensor-parallel-size "$TP_SIZE"
+  --gpu-memory-utilization 0.92
+  --max-model-len "$MAX_MODEL_LEN"
+  --trust-remote-code
+)
+case "${MODEL,,}" in
+  *gemma-4*) VLLM_ARGS+=(--reasoning-parser gemma4) ;;
+  *qwen4*) VLLM_ARGS+=(--reasoning-parser qwen4) ;;
+esac
+
+vllm serve "${VLLM_ARGS[@]}" &
 VLLM_PID=$!
 trap 'kill -TERM "$VLLM_PID" 2>/dev/null || true' EXIT USR1
 
-for _ in $(seq 1 120); do
+READY=0
+for _ in $(seq 1 450); do
   if curl -sf "http://127.0.0.1:${PORT}/health" >/dev/null; then
+    READY=1
     break
+  fi
+  if ! kill -0 "$VLLM_PID" 2>/dev/null; then
+    echo "ERROR: vLLM exited before becoming healthy." >&2
+    exit 1
   fi
   sleep 2
 done
+if [[ "$READY" -ne 1 ]]; then
+  echo "ERROR: Timed out waiting for vLLM /health on port ${PORT}." >&2
+  exit 1
+fi
 
 SAFE_MODEL="${MODEL//\//__}"
 MODEL_SPEC="${MODEL}@http://127.0.0.1:${PORT}/v1"

@@ -25,13 +25,24 @@ fi
 MODEL="${1:-Qwen/Qwen4-35B-A3B-FP8}"
 TP_SIZE="${2:-2}"
 PORT="${3:-8000}"
+MAX_MODEL_LEN="${MAX_MODEL_LEN:-8192}"
 
 trap 'echo "Caught SIGUSR1, shutting down vLLM cleanly"; kill -TERM "${VLLM_PID:-0}" 2>/dev/null || true' USR1
 
-vllm serve "$MODEL" \
-  --host 0.0.0.0 \
-  --port "$PORT" \
-  --tensor-parallel-size "$TP_SIZE" \
-  --gpu-memory-utilization 0.92 &
+VLLM_ARGS=(
+  "$MODEL"
+  --host 0.0.0.0
+  --port "$PORT"
+  --tensor-parallel-size "$TP_SIZE"
+  --gpu-memory-utilization 0.92
+  --max-model-len "$MAX_MODEL_LEN"
+  --trust-remote-code
+)
+case "${MODEL,,}" in
+  *gemma-4*) VLLM_ARGS+=(--reasoning-parser gemma4) ;;
+  *qwen4*) VLLM_ARGS+=(--reasoning-parser qwen4) ;;
+esac
+
+vllm serve "${VLLM_ARGS[@]}" &
 VLLM_PID=$!
 wait "$VLLM_PID"
