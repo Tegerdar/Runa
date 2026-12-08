@@ -133,6 +133,22 @@ def build_dedup_stages(
     return [stage1, stage2, stage3, stage4]
 
 
+def stage_task_counts(
+    stage_idx: int,
+    total_tasks: int,
+    max_workers: int,
+    num_buckets: int,
+) -> tuple[int, int]:
+    """Return `(tasks, workers)` obeying datatrove's MinHash bucket/cluster invariants."""
+    if stage_idx == 2:
+        stage_tasks = num_buckets * max(1, total_tasks // num_buckets)
+        return stage_tasks, min(max_workers, stage_tasks)
+    if stage_idx == 3:
+        return 1, 1
+    stage_tasks = max(1, total_tasks)
+    return stage_tasks, min(max_workers, stage_tasks)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run datatrove MinHash-LSH dedup on Latvian pools.")
     parser.add_argument("--config", default="configs/phase0b_pipeline.yaml", help="Pipeline YAML.")
@@ -154,13 +170,14 @@ def main(argv: list[str] | None = None) -> int:
 
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8")) or {}
     dedup_cfg = cfg.get("dedup_datatrove", {})
+    num_buckets = int(dedup_cfg.get("num_buckets", 14))
 
     stages = build_dedup_stages(
         input_parquet_dirs=args.inputs,
         work_dir=args.work_dir,
         output_dir=args.output_dir,
         ngram_size=int(dedup_cfg.get("ngram_size", 5)),
-        num_buckets=int(dedup_cfg.get("num_buckets", 14)),
+        num_buckets=num_buckets,
         hashes_per_bucket=int(dedup_cfg.get("hashes_per_bucket", 8)),
     )
 
@@ -168,10 +185,13 @@ def main(argv: list[str] | None = None) -> int:
         from datatrove.executor import LocalPipelineExecutor
 
         for idx, pipeline in enumerate(stages, 1):
+            stage_tasks, stage_workers = stage_task_counts(
+                idx, args.tasks, args.workers, num_buckets
+            )
             LocalPipelineExecutor(
                 pipeline=pipeline,
-                tasks=args.tasks,
-                workers=args.workers,
+                tasks=stage_tasks,
+                workers=stage_workers,
                 logging_dir=f"{args.work_dir}/logs/stage_{idx}",
             ).run()
     else:
@@ -180,10 +200,13 @@ def main(argv: list[str] | None = None) -> int:
         sbatch_args = {"account": args.account} if args.account else None
         prev = None
         for idx, pipeline in enumerate(stages, 1):
+            stage_tasks, stage_workers = stage_task_counts(
+                idx, args.tasks, args.workers, num_buckets
+            )
             executor = SlurmPipelineExecutor(
                 pipeline=pipeline,
-                tasks=1 if idx == 3 else args.tasks,
-                workers=1 if idx == 3 else args.workers,
+                tasks=stage_tasks,
+                workers=stage_workers,
                 time=args.time,
                 partition=args.partition,
                 job_name=f"runa_dedup_s{idx}",

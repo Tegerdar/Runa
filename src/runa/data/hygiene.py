@@ -121,6 +121,8 @@ def main(argv: list[str] | None = None) -> int:
                 reasons["missing_text"] += 1
                 continue
             raw_lid = record.get(args.lid_field)
+            if raw_lid is None and isinstance(record.get("metadata"), dict):
+                raw_lid = record["metadata"].get(args.lid_field)
             lid_score = float(raw_lid) if raw_lid is not None else None
             ok, reason = passes_latvian_hygiene(text, cfg=cfg, lid_score=lid_score)
             reasons[reason] += 1

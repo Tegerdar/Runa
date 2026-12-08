@@ -16,7 +16,12 @@ import yaml
 from runa.data.build_domain_shards import build_domain_shards
 from runa.data.decontaminate import Decontaminator
 from runa.data.decontaminate import main as decontaminate_main
-from runa.data.dedup_datatrove import LV_STOP_WORDS, _resolve_pooled_input_dir, build_dedup_stages
+from runa.data.dedup_datatrove import (
+    LV_STOP_WORDS,
+    _resolve_pooled_input_dir,
+    build_dedup_stages,
+    stage_task_counts,
+)
 from runa.data.hygiene import LatvianHygieneConfig, passes_latvian_hygiene
 from runa.data.hygiene import main as hygiene_main
 from runa.data.quality_scorer import parse_rubric_score
@@ -489,3 +494,41 @@ def test_phase0b_pipeline_yaml_hplt2_config() -> None:
     cfg = yaml.safe_load(Path("configs/phase0b_pipeline.yaml").read_text(encoding="utf-8"))
     hplt2 = next(s for s in cfg["sources"]["latvian_web"] if s["name"] == "lv_hplt2")
     assert hplt2["hf_name"] == "lvs_Latn"
+
+
+def test_stage_task_counts_invariants() -> None:
+    assert [stage_task_counts(i, 8, 8, 14) for i in (1, 2, 3, 4)] == [
+        (8, 8),
+        (14, 8),
+        (1, 1),
+        (8, 8),
+    ]
+    assert [stage_task_counts(i, 32, 32, 14) for i in (1, 2, 3, 4)] == [
+        (32, 32),
+        (28, 28),
+        (1, 1),
+        (32, 32),
+    ]
+
+
+def test_hygiene_reads_nested_metadata_lid_score(tmp_path: Path) -> None:
+    good = (
+        "Šodien Rīgā un visā Latvijā pētnieki pārbauda jaunus valodas modeļus ar bagātīgu "
+        "latviešu vārdu krājumu, locījumiem un precīzām diakritiskajām zīmēm ikdienas tekstos."
+    )
+    in_path = tmp_path / "datatrove_out.jsonl"
+    out_path = tmp_path / "hyg.jsonl"
+    in_path.write_text(
+        "\n".join(
+            [
+                json.dumps({"text": good, "metadata": {"lid_score": 0.91}}, ensure_ascii=False),
+                json.dumps({"text": good, "metadata": {"lid_score": 0.25}}, ensure_ascii=False),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert hygiene_main(["--input", str(in_path), "--output", str(out_path)]) == 0
+    lines = [line for line in out_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert json.loads(lines[0])["metadata"]["lid_score"] == pytest.approx(0.91)
