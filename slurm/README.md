@@ -37,6 +37,23 @@ Target cluster: **SLURM + BeeGFS HPC Cluster**
    sacctmgr show assoc user="$USER" format=account%30,partition%15,qos%20
    ```
 
+## 1b. Singularity vLLM Containers (Recommended for GPU Jobs)
+
+Running `vllm serve` inside Singularity isolates it from host OS compiler/header differences, ships `nvcc` + FlashInfer kernels, and provides Day-0 support for `Qwen4`:
+
+```bash
+# Pull images on a CPU compute node (stages temp/cache on local /scratch):
+./slurm/submit.sh slurm/00b_pull_vllm_sif.sbatch docker://vllm/vllm-openai:latest
+./slurm/submit.sh slurm/00b_pull_vllm_sif.sbatch docker://vllm/vllm-openai:qwen4
+
+# Optionally set VLLM_SIF in slurm/cluster.env, or pass it per-job:
+VLLM_SIF="$HOME/runa_data/containers/vllm-openai_qwen4.sif" \
+  ./slurm/submit.sh slurm/03b_exp003_bakeoff.sbatch Qwen/Qwen4-35B-A3B-FP8 2 low lv_synth_textbook
+
+VLLM_SIF="$HOME/runa_data/containers/vllm-openai_latest.sif" \
+  ./slurm/submit.sh slurm/03b_exp003_bakeoff.sbatch google/gemma-4-26B-A4B-it 2 none lv_synth_textbook
+```
+
 ## 2. Smoke Test Before Full Corpus Runs (Recommended)
 
 Run a small `5,000`-doc test per Latvian web source first to verify staging → dedup → hygiene/decontam end-to-end for `< 5 Core H`:

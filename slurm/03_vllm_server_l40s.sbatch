@@ -13,9 +13,11 @@
 set -euo pipefail
 module purge
 
-source "${SLURM_SUBMIT_DIR:-$PWD}/slurm/cluster.env"
+SUBMIT_DIR="${SLURM_SUBMIT_DIR:-$PWD}"
+source "$SUBMIT_DIR/slurm/cluster.env"
 source "$VENV_PATH/bin/activate"
-mkdir -p logs
+source "$SUBMIT_DIR/slurm/_vllm_launch.sh"
+mkdir -p logs "$NVME_SCRATCH"
 
 export NCCL_P2P_DISABLE="${NCCL_P2P_DISABLE:-1}"
 export NCCL_IB_DISABLE="${NCCL_IB_DISABLE:-1}"
@@ -30,29 +32,14 @@ TP_SIZE="${2:-2}"
 PORT="${3:-8000}"
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-8192}"
 
-trap 'echo "Caught SIGUSR1, shutting down vLLM cleanly"; kill -TERM "${VLLM_PID:-0}" 2>/dev/null || true' USR1
+VLLM_PID=""
+cleanup() {
+  if [[ -n "$VLLM_PID" ]]; then
+    kill -TERM "$VLLM_PID" 2>/dev/null || true
+  fi
+  rm -rf "$NVME_SCRATCH"
+}
+trap cleanup EXIT USR1
 
-VLLM_ARGS=(
-  "$MODEL"
-  --host 0.0.0.0
-  --port "$PORT"
-  --tensor-parallel-size "$TP_SIZE"
-  --gpu-memory-utilization 0.92
-  --max-model-len "$MAX_MODEL_LEN"
-  --trust-remote-code
-)
-if [[ "$TP_SIZE" -gt 1 ]]; then
-  VLLM_ARGS+=(--disable-custom-all-reduce)
-fi
-case "${MODEL,,}" in
-  *gemma-4*) VLLM_ARGS+=(--reasoning-parser gemma4) ;;
-  *qwen4*) VLLM_ARGS+=(--reasoning-parser qwen4) ;;
-esac
-if [[ -n "${VLLM_EXTRA_ARGS:-}" ]]; then
-  read -r -a _EXTRA_ARR <<< "$VLLM_EXTRA_ARGS"
-  VLLM_ARGS+=("${_EXTRA_ARR[@]}")
-fi
-
-vllm serve "${VLLM_ARGS[@]}" &
-VLLM_PID=$!
+start_vllm_server "$MODEL" "0.0.0.0" "$PORT" "$TP_SIZE" "$MAX_MODEL_LEN"
 wait "$VLLM_PID"
