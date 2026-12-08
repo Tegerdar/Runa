@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import struct
-from collections.abc import Iterator, Sequence
+from bisect import bisect_right
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import yaml
 
 SHARD_MAGIC = b"RUNA0001"
 SHARD_VERSION = 1
@@ -143,6 +145,7 @@ class ShardWriter:
         eos_id: int,
         tokens_per_shard: int = 50_000_000,
         dtype: str = "uint16",
+        bos_id: int | None = None,
     ) -> None:
         if dtype not in DTYPE_TO_CODE:
             raise ValueError(f"Unsupported shard dtype {dtype!r}.")
@@ -158,6 +161,7 @@ class ShardWriter:
         self.prefix = prefix
         self.vocab_size = vocab_size
         self.eos_id = eos_id
+        self.bos_id = bos_id
         self.tokens_per_shard = tokens_per_shard
         self.dtype = dtype
         _, self._np_dtype = DTYPE_TO_CODE[dtype]
@@ -197,8 +201,12 @@ class ShardWriter:
         self._shard_docs = 0
 
     def add_document(self, token_ids: Sequence[int], doc_bytes: int) -> None:
-        """Append one document's token IDs (plus trailing EOS) across shard boundaries."""
-        full_doc = np.asarray([*token_ids, self.eos_id], dtype=self._np_dtype)
+        """Append one document's token IDs (with optional BOS + trailing EOS) across shards."""
+        if self.bos_id is not None:
+            packed = [self.bos_id, *token_ids, self.eos_id]
+        else:
+            packed = [*token_ids, self.eos_id]
+        full_doc = np.asarray(packed, dtype=self._np_dtype)
         offset = 0
         total = full_doc.size
         doc_counted_in_shard = False
@@ -273,3 +281,171 @@ class TokenShardReader:
                     view = tokens[start : start + window].astype(np.int64, copy=False)
                     yield view[:-1].copy(), view[1:].copy()
                 chunk_idx += 1
+
+
+@dataclass(frozen=True)
+class DomainPoolSpec:
+    """Configuration for a single domain's binary shard pool in a mixing schedule."""
+
+    name: str
+    shard_paths: tuple[Path, ...]
+    weight: float
+    max_epochs: float | None = None
+
+
+def load_mix_schedule(schedule_path: str | Path, shards_root: str | Path) -> list[DomainPoolSpec]:
+    """Load a Stable or Cooldown YAML domain mix schedule and resolve `.bin` shard paths."""
+    raw: dict[str, Any] = yaml.safe_load(Path(schedule_path).read_text(encoding="utf-8")) or {}
+    root = Path(shards_root)
+    specs: list[DomainPoolSpec] = []
+
+    for item in raw.get("domains", []):
+        weight = float(item.get("weight", 0.0))
+        if weight <= 0.0:
+            continue
+        name = str(item["name"])
+        subdir = str(item.get("subdir", name))
+        shard_paths = tuple(sorted((root / subdir).glob("*.bin")))
+        if not shard_paths:
+            raise FileNotFoundError(f"No .bin shards found for domain {name!r} under {root / subdir}.")
+        raw_cap = item.get("max_epochs")
+        max_epochs = float(raw_cap) if raw_cap is not None else None
+        specs.append(
+            DomainPoolSpec(
+                name=name,
+                shard_paths=shard_paths,
+                weight=weight,
+                max_epochs=max_epochs,
+            )
+        )
+
+    if not specs:
+        raise ValueError(f"Schedule {schedule_path} produced zero active domains.")
+    return specs
+
+
+@dataclass
+class _DomainRuntime:
+    spec: DomainPoolSpec
+    memmaps: list[np.memmap]
+    prefix_ends: list[int]
+    total_global_windows: int
+    rank_windows: int
+    max_windows: int | None
+    cursor: int = 0
+    emitted: int = 0
+
+
+class MultiDomainShardLoader:
+    """Deterministic, resumable memmap dataloader mixing per-domain shard pools."""
+
+    def __init__(
+        self,
+        domains: Sequence[DomainPoolSpec],
+        seq_len: int,
+        seed: int = 42,
+        rank: int = 0,
+        world_size: int = 1,
+    ) -> None:
+        if seq_len <= 0:
+            raise ValueError("seq_len must be positive.")
+        if world_size <= 0 or not (0 <= rank < world_size):
+            raise ValueError(f"Invalid rank={rank} for world_size={world_size}.")
+        if not domains:
+            raise ValueError("domains must be non-empty.")
+
+        self.seq_len = seq_len
+        self.seed = seed
+        self.rank = rank
+        self.world_size = world_size
+        self._domains: list[_DomainRuntime] = []
+
+        for spec in domains:
+            if spec.weight <= 0.0:
+                raise ValueError(f"Domain {spec.name!r} weight must be positive, got {spec.weight}.")
+            if not spec.shard_paths:
+                raise ValueError(f"Domain {spec.name!r} has no shard paths.")
+            if spec.max_epochs is not None and spec.max_epochs <= 0.0:
+                raise ValueError(f"Domain {spec.name!r} max_epochs must be positive.")
+
+            memmaps: list[np.memmap] = []
+            prefix_ends: list[int] = []
+            total_windows = 0
+            for path in spec.shard_paths:
+                header = read_shard_header(path)
+                n_win = max(0, (header.num_tokens - 1) // seq_len)
+                if n_win == 0:
+                    continue
+                memmaps.append(open_shard_tokens(path))
+                total_windows += n_win
+                prefix_ends.append(total_windows)
+
+            rank_windows = (
+                ((total_windows - 1 - rank) // world_size + 1) if total_windows > rank else 0
+            )
+            if rank_windows == 0:
+                raise ValueError(
+                    f"Domain {spec.name!r} has 0 windows for rank={rank}, world_size={world_size}."
+                )
+            max_windows = (
+                round(spec.max_epochs * rank_windows) if spec.max_epochs is not None else None
+            )
+            self._domains.append(
+                _DomainRuntime(
+                    spec=spec,
+                    memmaps=memmaps,
+                    prefix_ends=prefix_ends,
+                    total_global_windows=total_windows,
+                    rank_windows=rank_windows,
+                    max_windows=max_windows,
+                )
+            )
+
+    def _read_window(self, dom: _DomainRuntime, rank_idx: int) -> tuple[np.ndarray, np.ndarray]:
+        wrapped = rank_idx % dom.rank_windows
+        global_idx = self.rank + wrapped * self.world_size
+        shard_idx = bisect_right(dom.prefix_ends, global_idx)
+        shard_start = 0 if shard_idx == 0 else dom.prefix_ends[shard_idx - 1]
+        local_w = global_idx - shard_start
+        start = local_w * self.seq_len
+        view = dom.memmaps[shard_idx][start : start + self.seq_len + 1].astype(np.int64, copy=False)
+        return view[:-1].copy(), view[1:].copy()
+
+    def state_dict(self) -> dict[str, Any]:
+        """Return deterministic cursor state for checkpoint resumption."""
+        return {
+            "seq_len": self.seq_len,
+            "seed": self.seed,
+            "rank": self.rank,
+            "world_size": self.world_size,
+            "domains": {
+                dom.spec.name: {"cursor": dom.cursor, "emitted": dom.emitted}
+                for dom in self._domains
+            },
+        }
+
+    def load_state_dict(self, state: Mapping[str, Any]) -> None:
+        """Restore exact domain cursors and emitted window counts."""
+        if int(state.get("seq_len", -1)) != self.seq_len:
+            raise ValueError("Checkpoint seq_len mismatch in MultiDomainShardLoader.")
+        dom_states = state.get("domains", {})
+        for dom in self._domains:
+            entry = dom_states.get(dom.spec.name)
+            if entry is not None:
+                dom.cursor = int(entry["cursor"])
+                dom.emitted = int(entry["emitted"])
+
+    def __iter__(self) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+        while True:
+            active = [
+                d
+                for d in self._domains
+                if d.max_windows is None or d.emitted < d.max_windows
+            ]
+            if not active:
+                return
+            chosen = min(active, key=lambda d: d.emitted / d.spec.weight)
+            x, y = self._read_window(chosen, chosen.cursor)
+            chosen.cursor += 1
+            chosen.emitted += 1
+            yield x, y

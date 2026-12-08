@@ -1,0 +1,28 @@
+name: "stable_70_20_10"
+seed: 42
+
+domains:
+  - name: "lv_web_mid"
+    subdir: "lv_web_mid"
+    weight: 0.25
+  - name: "lv_web_hq"
+    subdir: "lv_web_hq"
+    weight: 0.15
+  - name: "lv_synth_textbook"
+    subdir: "lv_synth_textbook"
+    weight: 0.12
+  - name: "lv_synth_stem_code"
+    subdir: "lv_synth_stem_code"
+    weight: 0.12
+  - name: "lv_synth_qa"
+    subdir: "lv_synth_qa"
+    weight: 0.06
+  - name: "en_edu"
+    subdir: "en_edu"
+    weight: 0.14
+  - name: "en_dclm"
+    subdir: "en_dclm"
+    weight: 0.06
+  - name: "code"
+    subdir: "code"
+    weight: 0.10

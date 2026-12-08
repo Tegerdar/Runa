@@ -1,0 +1,30 @@
+name: "cooldown_hq"
+seed: 42
+
+domains:
+  - name: "lv_web_hq"
+    subdir: "lv_web_hq"
+    weight: 0.25
+  - name: "lv_wiki"
+    subdir: "lv_wiki"
+    weight: 0.08
+    max_epochs: 3.0
+  - name: "lv_opus"
+    subdir: "lv_opus"
+    weight: 0.07
+    max_epochs: 3.0
+  - name: "lv_synth_textbook"
+    subdir: "lv_synth_textbook"
+    weight: 0.10
+  - name: "lv_synth_stem_code"
+    subdir: "lv_synth_stem_code"
+    weight: 0.15
+  - name: "lv_synth_qa"
+    subdir: "lv_synth_qa"
+    weight: 0.05
+  - name: "en_edu"
+    subdir: "en_edu"
+    weight: 0.20
+  - name: "code"
+    subdir: "code"
+    weight: 0.10

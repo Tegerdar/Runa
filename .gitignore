@@ -28,6 +28,7 @@ tensorboard/
 *.npz
 slurm-*.out
 slurm-*.err
+slurm/cluster.env
 .cache/
 
 # OS & Editors

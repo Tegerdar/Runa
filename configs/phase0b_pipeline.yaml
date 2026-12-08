@@ -1,0 +1,121 @@
+pipeline:
+  name: "runa_phase0b_flagship"
+  target_tokens: "50B-150B+"
+  tokenizer_path: "data/tokenizer/runa_49k.json"
+  seed: 42
+
+sources:
+  latvian_web:
+    - name: "lv_fineweb2"
+      hf_path: "HuggingFaceFW/fineweb-2"
+      hf_name: "lvs_Latn"
+      split: "train"
+      text_field: "text"
+    - name: "lv_hplt2"
+      hf_path: "HPLT/HPLT2.0_cleaned"
+      hf_name: "lav_Latn"
+      split: "train"
+      text_field: "text"
+    - name: "lv_culturax"
+      hf_path: "uonlp/CulturaX"
+      hf_name: "lv"
+      split: "train"
+      text_field: "text"
+    - name: "lv_madlad400"
+      hf_path: "allenai/MADLAD-400"
+      hf_name: "lv"
+      split: "clean"
+      text_field: "text"
+  latvian_curated:
+    - name: "lv_wiki"
+      hf_path: "wikimedia/wikipedia"
+      hf_name: "20231101.lv"
+      split: "train"
+      text_field: "text"
+    - name: "lv_opus"
+      hf_path: "Helsinki-NLP/opus-100"
+      hf_name: "en-lv"
+      split: "train"
+      text_field: "translation"
+  english:
+    - name: "en_edu"
+      hf_path: "HuggingFaceFW/fineweb-edu"
+      hf_name: "sample-100BT"
+      split: "train"
+      text_field: "text"
+    - name: "en_dclm"
+      hf_path: "mlfoundations/dclm-baseline-1.0"
+      hf_name: null
+      split: "train"
+      text_field: "text"
+  code:
+    - name: "code_stack_edu"
+      hf_path: "HuggingFaceTB/stack-edu"
+      hf_name: "Python"
+      split: "train"
+      text_field: "text"
+    - name: "code_starcoder"
+      hf_path: "bigcode/starcoderdata"
+      hf_name: "python"
+      split: "train"
+      text_field: "content"
+
+dedup_datatrove:
+  ngram_size: 5
+  num_buckets: 14
+  hashes_per_bucket: 8
+  tasks: 64
+  workers: 32
+
+hygiene:
+  min_chars: 150
+  max_chars: 200000
+  min_alpha_ratio: 0.60
+  min_lv_diacritic_ratio: 0.025
+  max_dup_line_ratio: 0.30
+  max_top_5gram_ratio: 0.15
+  min_lid_score: 0.65
+
+decontamination:
+  ngram_size: 13
+  hf_benchmarks:
+    - hf_path: "facebook/belebele"
+      hf_name: "lvs_Latn"
+      split: "test"
+    - hf_path: "openlanguagedata/flores_plus"
+      hf_name: "lvs_Latn"
+      split: "devtest"
+
+quality_scorer:
+  judge_sample_docs: 80000
+  judge_model: "Qwen/Qwen4-35B-A3B-FP8"
+  backbone_model: "microsoft/mdeberta-v3-base"
+  mid_threshold: 2.5
+  hq_threshold: 4.0
+
+synthetic_lv:
+  bakeoff_models:
+    - model: "Qwen/Qwen4-35B-A3B-FP8"
+      reasoning_effort: "low"
+      tensor_parallel_size: 2
+    - model: "google/gemma-3-27b-it"
+      reasoning_effort: null
+      tensor_parallel_size: 1
+  recipes:
+    - name: "lv_synth_textbook"
+      source_domain: "lv_web_mid"
+      reasoning_effort: "low"
+    - name: "lv_synth_stem_code"
+      source_domain: "en_edu_and_code"
+      reasoning_effort: "high"
+    - name: "lv_synth_qa"
+      source_domain: "lv_web_hq"
+      reasoning_effort: "low"
+
+sharding:
+  tokens_per_shard: 250000000
+  val_ratio: 0.005
+  long_ctx_min_tokens: 8192
+  add_bos: true
+  seed: 42
+  dtype: "uint16"
