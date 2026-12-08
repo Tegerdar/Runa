@@ -4,17 +4,18 @@
 
 The goal is twofold: run clean, reproducible iso-FLOP ablations of modern Transformer architectures, and build practical HPC training recipes that squeeze maximum MFU out of mixed GPU clusters (L40S, A100, H200).
 
-## Architecture Ablation Ladder
+## Architecture Ablation Matrix (Engram-First Hub-and-Spoke)
 
-Each architectural mechanism is added one at a time and benchmarked against the previous rung on the exact same tokenizer, data shards, and FLOP budget using **Bits-Per-Byte (BPB)** and **tokens/sec (MFU)**:
+Instead of chaining unverified attention/depth changes ahead of Engram, we test **Engram first** for Latvian, evaluate remaining mechanisms as **independent spokes**, and compose only Pareto winners on the exact same tokenizer, data shards, and FLOP budget using **domain-split BPB**, **retrieval/morphology probes**, and **Efficiency Ledger metrics** (`tokens/sec`, `MFU`, `total_params`, `KV_cache_bytes/token`):
 
 | Rung | Variant | Core Addition | Notes |
 | :--- | :--- | :--- | :--- |
-| `v0` | Baseline | Dense Transformer (`RMSNorm`, `RoPE`, `QK-Norm`, `GQA`, `SwiGLU`) | Rock-solid reference implementation |
-| `v1` | `+MLA` | Multi-Head Latent Attention | Low-rank KV compression + decoupled RoPE to shrink KV cache |
-| `v2` | `+DiffAttn` | Differential Attention | Noise-cancelling attention (v2-style without GroupNorm overhead for FlashAttention speed) |
-| `v3` | `+Looped` | Recurrent-Depth Shared Core | `prelude → looped core × R → coda`; pairs with MLA to keep per-loop KV caches compact |
-| `v4` | `+Engram` | Conditional Memory | DeepSeek-style $O(1)$ hashed $N$-gram lookup tables; **preserves Latvian diacritics** (`ā, č, ē, ģ, ī, ķ, ļ, ņ, š, ū, ž`) during canonicalization |
+| `v0` | Baseline | Dense Transformer (`RMSNorm`, `RoPE`, `QK-Norm`, `GQA`, `SwiGLU`) | Rock-solid reference implementation with WSD + Muon/AdamW |
+| `v1` | `+Engram` | Conditional Memory (First Bet) | DeepSeek-style $O(1)$ hashed $N$-gram tables; **preserves Latvian diacritics** (`ā, č, ē, ģ, ī, ķ, ļ, ņ, š, ū, ž`) and uses a zero-WD AdamW group |
+| `v2a` | `+Engram +Looped` | Recurrent-Depth Shared Core | `prelude → looped core × R → coda`; Engram stays in fixed prelude/early layers so looping never starves static memory |
+| `v2b` | `+DiffAttn` | Differential Attention (v2) | Noise-cancelling attention over standard FlashAttention GQA (no GroupNorm overhead); tested on BPB + NIAH retrieval |
+| `v2c` | `+MLA` | Multi-Head Latent Attention | Low-rank KV compression + decoupled RoPE isolated where KV memory matters (long context and `+Engram +Looped +MLA`) |
+| `v3` | Flagship | Pareto Composition | Combines only mechanisms that clear the BPB + capability + MFU bar, followed by Phase 4 SFT/DPO |
 
 ## Hardware & Systems Targets
 
@@ -24,13 +25,15 @@ Each architectural mechanism is added one at a time and benchmarked against the 
 
 ## Data & Language Mix
 
-* **~70% Latvian:** `FineWeb-2` (`lvs_Latn`), HPLT, CulturaX / MADLAD-400, Latvian Wikipedia, OPUS EN↔LV parallel corpora.
+* **~70% Latvian:** `FineWeb-2` (`lvs_Latn`), HPLT, CulturaX / MADLAD-400, Latvian Wikipedia, OPUS EN↔LV parallel corpora, plus GPU-generated synthetic Latvian educational/STEM/reasoning data.
 * **~30% English & Code:** High-quality English (e.g., FineWeb-Edu) + clean code for cross-lingual reasoning transfer.
+* **Curation & Scheduling:** Cross-source exact + MinHash/LSH deduplication, GPU quality filtering, and a **WSD two-stage data schedule** reserving Latvian Wikipedia (capped at ≤3–4 total epochs) and top-quality sources for cooldown annealing.
 
 ## Status & Roadmap
 
 * **Current Status:** `Phase 0 / Latvian tokenizer & data pipeline`
-* See [ROADMAP.md](ROADMAP.md) for the full phased plan, directory layout, and hardware matrix.
+* **Blueprint:** See [ROADMAP.md](ROADMAP.md) for the full phased plan (Phases 0–4), directory layout, and hardware matrix.
+* **Design Rationale:** See [ADR-001 — Engram-First Training Plan & Ablation Redesign](docs/architecture/001_training_plan_and_ablation_redesign.md) for why we changed the ablation order, how mechanisms interact, and how we address data/eval/post-training gaps.
 
 ## Phase 0 Quickstart (CPU)
 
