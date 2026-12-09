@@ -25,7 +25,7 @@ from runa.data.dedup_datatrove import (
 )
 from runa.data.hygiene import LatvianHygieneConfig, passes_latvian_hygiene
 from runa.data.hygiene import main as hygiene_main
-from runa.data.quality_scorer import parse_rubric_score
+from runa.data.quality_scorer import compute_scorer_metrics, parse_rubric_score
 from runa.data.shards import (
     DomainPoolSpec,
     MultiDomainShardLoader,
@@ -44,6 +44,7 @@ from runa.data.synthetic_lv import (
     _call_vllm_generate_meta,
     english_prose_ratio,
     format_recipe_prompt,
+    strip_assistant_preamble,
     verify_synthetic_lv_output,
 )
 from runa.data.tokenizer import SPECIAL_TOKENS, save_tokenizer, train_bpe_tokenizer
@@ -592,3 +593,31 @@ def test_vllm_null_content_returns_empty_and_length_reason(
     assert comp_tokens == 1536
     assert finish_reason == "length"
     assert verify_synthetic_lv_output(content) == (False, "empty")
+
+
+def test_strip_assistant_preamble() -> None:
+    chatter = (
+        "Šeit ir detalizēts skaidrojums par tornādo veidošanos.\n\n---\n\n"
+        "# Tornādo veidošanās\nSaturs turpinās latviešu valodā."
+    )
+    assert strip_assistant_preamble(chatter) == (
+        "# Tornādo veidošanās\nSaturs turpinās latviešu valodā."
+    )
+    clean = "# Tornādo veidošanās\n\nŠodien apskatīsim atmosfēras procesus."
+    assert strip_assistant_preamble(clean) == clean
+
+
+def test_compute_scorer_metrics() -> None:
+    perfect = compute_scorer_metrics([1.0, 2.0, 3.0, 4.0, 5.0], [1.0, 2.0, 3.0, 4.0, 5.0])
+    assert perfect["mse"] == 0.0
+    assert perfect["mae"] == 0.0
+    assert perfect["pearson_r"] == 1.0
+    assert perfect["spearman_rho"] == 1.0
+    assert perfect["f1_mid"] == 1.0
+    assert perfect["f1_hq"] == 1.0
+
+    imperfect = compute_scorer_metrics([1.0, 2.0, 3.0, 4.0, 5.0], [1.5, 2.6, 2.9, 3.8, 4.9])
+    assert 0.0 < imperfect["mse"] < 0.2
+    assert 0.85 < imperfect["spearman_rho"] <= 1.0
+    assert 0.5 <= imperfect["f1_mid"] <= 1.0
+    assert 0.5 <= imperfect["f1_hq"] <= 1.0

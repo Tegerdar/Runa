@@ -5,10 +5,15 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import time
 import urllib.request
+from collections import Counter
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from runa.data.stage_sources import iter_records
 
@@ -50,12 +55,76 @@ def parse_rubric_score(response: str) -> int | None:
     return None
 
 
+def _rank_average_ties(values: np.ndarray) -> np.ndarray:
+    order = np.argsort(values, kind="mergesort")
+    ranks = np.empty(values.shape[0], dtype=np.float64)
+    sorted_vals = values[order]
+    n = values.shape[0]
+    i = 0
+    while i < n:
+        j = i + 1
+        while j < n and sorted_vals[j] == sorted_vals[i]:
+            j += 1
+        avg_rank = 0.5 * (i + j - 1) + 1.0
+        ranks[order[i:j]] = avg_rank
+        i = j
+    return ranks
+
+
+def _safe_pearson(a: np.ndarray, b: np.ndarray) -> float:
+    if a.size < 2:
+        return 0.0
+    a_c = a - np.mean(a)
+    b_c = b - np.mean(b)
+    denom = float(np.sqrt(np.sum(a_c * a_c) * np.sum(b_c * b_c)))
+    if denom == 0.0:
+        return 0.0
+    return float(np.sum(a_c * b_c) / denom)
+
+
+def _binary_f1(y_true: np.ndarray, y_pred: np.ndarray, threshold: float) -> float:
+    t = y_true >= threshold
+    p = y_pred >= threshold
+    tp = int(np.sum(t & p))
+    fp = int(np.sum((~t) & p))
+    fn = int(np.sum(t & (~p)))
+    denom = 2 * tp + fp + fn
+    return (2.0 * tp / float(denom)) if denom > 0 else 0.0
+
+
+def compute_scorer_metrics(
+    y_true: Sequence[float],
+    y_pred: Sequence[float],
+    mid_threshold: float = 2.5,
+    hq_threshold: float = 4.0,
+) -> dict[str, float]:
+    """Compute regression and bucket-threshold calibration metrics for quality distillation."""
+    yt = np.asarray(y_true, dtype=np.float64)
+    yp = np.asarray(y_pred, dtype=np.float64)
+    if yt.shape != yp.shape or yt.size == 0:
+        raise ValueError("y_true and y_pred must be non-empty sequences of matching length.")
+
+    diff = yp - yt
+    mse = float(np.mean(diff * diff))
+    mae = float(np.mean(np.abs(diff)))
+    pearson_r = _safe_pearson(yt, yp)
+    spearman_rho = _safe_pearson(_rank_average_ties(yt), _rank_average_ties(yp))
+    return {
+        "mse": round(mse, 6),
+        "mae": round(mae, 6),
+        "pearson_r": round(pearson_r, 6),
+        "spearman_rho": round(spearman_rho, 6),
+        "f1_mid": round(_binary_f1(yt, yp, mid_threshold), 6),
+        "f1_hq": round(_binary_f1(yt, yp, hq_threshold), 6),
+    }
+
+
 def _call_vllm_chat(
     endpoint: str,
     model: str,
     prompt: str,
     api_key: str = "EMPTY",
-    max_tokens: int = 24,
+    max_tokens: int = 256,
     temperature: float = 0.0,
 ) -> str:
     url = endpoint.rstrip("/") + "/chat/completions"
@@ -76,7 +145,8 @@ def _call_vllm_chat(
     )
     with urllib.request.urlopen(req, timeout=120) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-    return str(data["choices"][0]["message"]["content"])
+    raw = data["choices"][0]["message"].get("content")
+    return raw if isinstance(raw, str) else ""
 
 
 def _cmd_judge(args: argparse.Namespace) -> int:
@@ -105,19 +175,30 @@ def _cmd_judge(args: argparse.Namespace) -> int:
         return doc_text, parse_rubric_score(reply)
 
     written = 0
+    unparsed = 0
+    hist: Counter[int] = Counter()
+    t0 = time.perf_counter()
     with (
         out_path.open("a", encoding="utf-8") as out_f,
         ThreadPoolExecutor(max_workers=args.concurrency) as pool,
     ):
         for doc_text, score in pool.map(_grade, docs):
             if score is None:
+                unparsed += 1
                 continue
+            hist[score] += 1
             out_f.write(
                 json.dumps({"text": doc_text, "score": score}, ensure_ascii=False) + "\n"
             )
             written += 1
 
-    print(f"Judged +{written} docs (total checkpoint={done_count + written}) -> {out_path}")
+    elapsed = time.perf_counter() - t0
+    dps = written / elapsed if elapsed > 0 else 0.0
+    ordered_hist = {k: hist.get(k, 0) for k in range(6)}
+    print(
+        f"Judged +{written} docs (unparsed={unparsed}, total checkpoint={done_count + written}, "
+        f"{dps:.1f} docs/s) | hist={ordered_hist} -> {out_path}"
+    )
     return 0
 
 
@@ -169,15 +250,26 @@ def _cmd_train(args: argparse.Namespace) -> int:
         save_strategy="epoch",
         logging_steps=50,
     )
+    val_ds = _ScoreDataset(val_rows) if val_rows else None
     trainer = Trainer(
         model=model,
         args=train_args,
         train_dataset=_ScoreDataset(train_rows),
-        eval_dataset=_ScoreDataset(val_rows) if val_rows else None,
+        eval_dataset=val_ds,
     )
     trainer.train()
     trainer.save_model(args.output_dir)
     tok.save_pretrained(args.output_dir)
+    if val_ds is not None:
+        pred_out = trainer.predict(val_ds)
+        preds = np.asarray(pred_out.predictions).reshape(-1).tolist()
+        targets = [float(r["score"]) for r in val_rows]
+        metrics = compute_scorer_metrics(targets, preds)
+        (Path(args.output_dir) / "val_metrics.json").write_text(
+            json.dumps(metrics, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        print(f"Validation calibration metrics: {metrics}")
     print(f"Saved distilled quality scorer to {args.output_dir}")
     return 0
 
@@ -252,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     p_judge.add_argument("--input", required=True)
     p_judge.add_argument("--output", required=True)
     p_judge.add_argument("--endpoint", default="http://127.0.0.1:8000/v1")
-    p_judge.add_argument("--model", default="Qwen/Qwen4-35B-A3B-FP8")
+    p_judge.add_argument("--model", default="google/gemma-4-26B-A4B-it")
     p_judge.add_argument("--api-key", default="EMPTY")
     p_judge.add_argument("--text-field", default="text")
     p_judge.add_argument("--max-chars", type=int, default=4000)

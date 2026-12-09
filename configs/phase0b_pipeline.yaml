@@ -88,12 +88,18 @@ decontamination:
 
 quality_scorer:
   judge_sample_docs: 80000
-  judge_model: "Qwen/Qwen4-35B-A3B-FP8"
+  judge_model: "google/gemma-4-26B-A4B-it"
   backbone_model: "microsoft/mdeberta-v3-base"
   mid_threshold: 2.5
   hq_threshold: 4.0
 
 synthetic_lv:
+  selected:
+    model: "google/gemma-4-26B-A4B-it"
+    quantization: "fp8"
+    tensor_parallel_size: 1
+    concurrency: 64
+    max_tokens: 2048
   bakeoff_models:
     - model: "Qwen/Qwen4-35B-A3B-FP8"
       reasoning_effort: "low"

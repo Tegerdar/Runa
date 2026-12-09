@@ -1,4 +1,4 @@
-# EXP-003 (Part 1): Phase 0B Cluster E2E Verification & Synthetic Latvian Generator Bake-Off
+# EXP-003: Phase 0B Cluster E2E Verification & Synthetic Latvian Generator Bake-Off (Complete)
 
 * **Date:** 2026-12-08 – 2026-12-09
 * **Git Commits:** `4082cc1..f679f19`
@@ -22,9 +22,11 @@ Submitted through [slurm/submit.sh](../../slurm/submit.sh) to verify the full Ph
 
 ---
 
-## 2. `EXP-003` (Part 1): Synthetic Latvian Bake-Off & `1× L40S FP8` Throughput Benchmark
+## 2. `EXP-003` Synthetic Latvian Bake-Off (`Part 1` & `Part 2` Complete)
 
-All GPU runs served inside Singularity (`vllm/vllm-openai:latest` `9.2 GB`, `vllm/vllm-openai:qwen4` `9.0 GB`) via [slurm/_vllm_launch.sh](../../slurm/_vllm_launch.sh) and [03b_exp003_bakeoff.sbatch](../../slurm/03b_exp003_bakeoff.sbatch) against the cleaned Latvian smoke pool:
+All GPU runs served inside Singularity (`vllm/vllm-openai:latest` `9.2 GB`, `vllm/vllm-openai:qwen4` `9.0 GB`) via [slurm/_vllm_launch.sh](../../slurm/_vllm_launch.sh) and [03b_exp003_bakeoff.sbatch](../../slurm/03b_exp003_bakeoff.sbatch):
+
+### Part 1: Initial Model Comparison & `1× L40S FP8` Discovery (`30–60` Docs)
 
 | Model & Precision | Hardware (`TP`) | Recipe (`N`) | Conc | Pass Rate | Diacritic Ratio | Gen Time | Total `tok/s` | **`tok/s` per GPU** |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -35,44 +37,48 @@ All GPU runs served inside Singularity (`vllm/vllm-openai:latest` `9.2 GB`, `vll
 | **`google/gemma-4-26B-A4B-it` (`FP8`)** | **`1× L40S` (`TP=1`)** | `textbook` (`60`) | `16` | **`98.3%`** (`59/60`) | **`0.1005`** | `83.6s` | `589.9` | **`589.9` (`1.83×`)** |
 | `utter-project/EuroLLM-22B-Instruct-2512` (`BF16`) | `1× L40S` (`TP=1`) | `textbook` (`30`) | — | Failed (`1m36s`) | — | — | — | `~44 GB` BF16 exceeds `45 GiB` VRAM w/ KV |
 
-### Derived Cluster Throughput Math (`1× L40S FP8` vs `2× L40S BF16`)
+### Part 2: `lv_synth_stem_code` (`en_edu`), Dense `31B` Ceiling & `c=128` Sweep (`60` Docs)
 
-* **`gemma-4-26B-A4B-it` fits cleanly on a single 46 GB L40S under `--quantization fp8`**, avoiding PCIe `TP=2` all-reduce overhead and lifting per-GPU throughput from `323.1 tok/s/GPU` to **`589.9 tok/s/GPU` (`+82.6%`)** even at conservative `concurrency=16`.
-* Across 3× `2× L40S` nodes (**6 independent `1× L40S FP8` replicas**), baseline throughput reaches **`~3,540 tok/s`** (**`~306M` synthetic Latvian tokens/day**), cutting Core H cost per billion generated tokens nearly in half relative to `TP=2 BF16` (before `concurrency=64–128` + `--enable-prefix-caching` tuning).
+| Model & Precision | Hardware (`TP`) | Recipe (`N`) | Conc | Pass Rate | Trunc (`1536`) | Diacritic | `en_leak` | Gen Time | **`ok tok/s` / GPU** |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`google/gemma-4-26B-A4B-it` (`FP8`)** | **`1× L40S` (`TP=1`)** | `textbook` (`60`) | `128` | **`100.0%`** (`60/60`) | **`0.0%`** | `0.0989` | **`0.0001`** | `51.3s` | **`930.6`** |
+| **`google/gemma-4-26B-A4B-it` (`FP8`)** | **`1× L40S` (`TP=1`)** | `stem_code` (`60`) | `64` | **`98.3%`** (`59/60`) | `15.0%` | `0.0914` | **`0.0043`** | `82.8s` | **`924.3`** (`942.8` raw) |
+| `google/gemma-4-31B-it` (`BF16` dense) | `2× L40S` (`TP=2`) | `stem_code` (`60`) | `32` | **`100.0%`** (`60/60`) | `6.7%` | `0.0939` | `0.0016` | `364.5s` | `101.8` (`203.6` total) |
+| `Qwen/Qwen4-35B-A3B-FP8` (`effort=off`) | `2× L40S` (`TP=2`) | `stem_code` (`60`) | `64` | `HTTP 400` | — | — | — | — | vLLM OpenAI schema rejects `"off"` (expects `"none"`) |
+
+### Decision & Derived Cluster Throughput Math
+
+* **Winner Locked: `google/gemma-4-26B-A4B-it` on `1× L40S` with `--quantization fp8` (`TP=1`, `c=64–128`).**
+* **Efficiency gain:** **`930.6 ok tok/s/GPU`** at `c=128` (`100%` pass, `0.0%` truncation, `0.0001` English leakage) — **`9.1×` faster per GPU-hour** than dense `google/gemma-4-31B-it` (`101.8 tok/s/GPU`) and **`2.9×` faster per GPU-hour** than `2× L40S BF16 TP=2 c=16` (`323.1 tok/s/GPU`).
+* **Cluster scale projection (6× `1-GPU FP8` replicas across 3× `2× L40S` nodes):** **`~5,580 ok tok/s`** = **`~482M` verified synthetic Latvian tokens/day** (`~3B` tokens in `~6.2` days, `~10B` tokens in `~21` days).
 
 ---
 
-## 3. Qualitative Latvian Audit & Prompt / Pipeline Takeaways
+## 3. Qualitative Latvian Audit & Prompt / Pipeline Refinements Applied
 
-Side-by-side manual review of identical prompts (`lv_synth_textbook` and `lv_synth_qa`):
+Side-by-side manual review of identical prompts (`lv_synth_textbook`, `lv_synth_qa`, `lv_synth_stem_code`):
 
-1. **`Gemma 4 26B-A4B-it` > `Qwen4-35B-A3B-FP8` on Latvian naturalness & instruction following:**
-   * **Gemma 4** genuinely synthesizes concepts into structured Latvian textbook prose, preserves proper Latvian quotation marks (`„...”`), avoids foreign-word leaks, and achieved `100%` (`90/90` BF16) + `98.3%` (`59/60` FP8; 1 `low_lv_diacritics`) pass rates.
-   * **Qwen4 (`effort=low`)** frequently copy-pasted source press-release phrasing under Markdown headers, exhibited foreign calques/leakage (*`"Consultanti"`* instead of *Konsultanti*, Russian guillemets `«...»`, gender mismatch *"Tuvākās apskates objekti"*), and dropped `6/30` (`20%`) outputs as `content: null` because thinking tokens exhausted the `1536`-token budget before emitting final text.
-   * **Gemma 4 FP8 vs BF16:** `1× L40S FP8` matched `BF16` Latvian fluency; rare inflection slips observed in Gemma 4 (*"pirmās kārtas būvdarbām"*) motivate testing `google/gemma-4-31B-it` as a dense quality ceiling in Part 2.
-2. **Recipe & Stage-Order Validation:**
-   * **`lv_synth_qa` (`60/60 ok`):** Strong analytical Q&A, though it starts with a boilerplate preamble (*"Balstoties uz sniegto tekstu, šeit ir..."*) — prompt v2 should explicitly forbid meta-introductions.
-   * **Quality filter necessity proven:** A hotel-booking advertisement passed basic dedup/hygiene in the smoke test and was rewritten in `EXP-003`, confirming that **Stage 3 distilled quality scoring (`score >= 2.5`) must gate Stage 4 synthetic generation**.
+1. **`Gemma 4 26B-A4B-it` vs `Qwen4-35B-A3B-FP8`:**
+   * **Gemma 4** synthesizes concepts into coherent Latvian textbook prose, preserves proper Latvian quotation marks (`„...”`), avoids foreign-word leaks, and converts English STEM/humanities `FineWeb-Edu` documents into clean Latvian (`en_leak = 0.0043`).
+   * **Qwen4 (`effort=low`)** frequently copy-pasted source phrasing under Markdown headers, exhibited foreign calques/leakage (*`"Consultanti"`*, Russian guillemets `«...»`, gender mismatch *"Tuvākās apskates objekti"*), and dropped `6/30` (`20%`) outputs as `content: null` when reasoning tokens hit `1536`.
+   * **`26B-A4B` vs `31B` dense:** Both models still exhibit rare minor Latvian typos (*"vēstrmu"*, *"Dzeinas"* even in `31B`), so `31B` does **not** justify a `9.1×` throughput penalty.
+2. **Prompt & Pipeline Polish Applied After `EXP-003`:**
+   * **Forbid assistant meta-preambles:** Both `26B-A4B` and `31B` opened `stem_code`/`qa` outputs with *"Šeit ir detalizēts skaidrojums..."* / *"Balstoties uz sniegto tekstu..."*. Updated all 3 `RECIPE_PROMPTS` to forbid intro chatter and added `strip_assistant_preamble()` in [synthetic_lv.py](../../src/runa/data/synthetic_lv.py).
+   * **Broaden `lv_synth_stem_code` prompt:** Updated *"STEM vai koda avotu"* → *"izglītojošo, STEM vai koda avotu"* so humanities essays in `FineWeb-Edu` are framed naturally without meta-disclaimers.
+   * **Eliminate `stem_code` truncation (`15%` at `1536`):** Raised default `MAX_TOKENS=2048` in [05_synthetic_lv_array.sbatch](../../slurm/05_synthetic_lv_array.sbatch).
+   * **Quality filter necessity proven:** A hotel-booking advertisement passed basic dedup/hygiene in the smoke pool and was rewritten in `EXP-003`, confirming **Stage 3 (`score >= 2.5`) must gate Stage 4 synthetic generation**.
 
 ---
 
 ## 4. HPC & Data-Engineering Lessons Learned
 
-1. **Dataset & Decontamination Config Fixes:**
-   * `HPLT/HPLT2.0_cleaned` uses `lvs_Latn` (not `lav_Latn`); `uonlp/CulturaX` and `openlanguagedata/flores_plus` require gated HF terms accepted + active token; `allenai/MADLAD-400` requires `data_files` globbing under newer `datasets`.
-2. **`datatrove` Latvian MinHash Requirements:**
-   * Requires `datatrove[processing]` + `spacy` for the Latvian word tokenizer, `LV_STOP_WORDS` passed explicitly to `GopherQualityFilter` (default English stop words drop Latvian docs), `MinhashDedupBuckets` task count divisible by `num_buckets=14`, `MinhashDedupCluster` at `tasks=1, workers=1`, and nested `metadata.lid_score` extraction downstream.
-3. **PCIe L40S & Singularity Containerization:**
-   * Single-node `TP=2` on PCIe L40S hangs at NCCL init unless `NCCL_P2P_DISABLE=1`, `NCCL_IB_DISABLE=1`, and `--disable-custom-all-reduce` are set.
-   * Building `vllm/vllm-openai` `.sif` containers on CPU nodes (staging OCI blobs on `/scratch` with `--mem=32G`) and launching GPU servers with `singularity exec --nv --cleanenv` isolates vLLM from host OS `/usr/include` or `nvcc` gaps, keeps Triton/Inductor caches on NVMe `/scratch`, and unlocks Day-0 `Qwen4` support.
-4. **vLLM Response Hygiene (`f679f19`):**
-   * Fixed `str(None) -> "None"` bug on reasoning-exhausted `content: null` responses, added `finish_reason`/`truncated` tracking, and added `english_prose_ratio()` (ignoring fenced/inline code blocks) to measure English leakage on `lv_synth_stem_code`.
+1. **Dataset & Decontamination Config Fixes:** `HPLT/HPLT2.0_cleaned` uses `lvs_Latn` (not `lav_Latn`); `uonlp/CulturaX` and `openlanguagedata/flores_plus` require gated HF access; `allenai/MADLAD-400` requires `data_files` globbing under newer `datasets`.
+2. **`datatrove` Latvian MinHash Requirements:** Requires `datatrove[processing]` + `spacy`, `LV_STOP_WORDS` passed explicitly to `GopherQualityFilter`, `MinhashDedupBuckets` task count divisible by `num_buckets=14`, `MinhashDedupCluster` at `tasks=1, workers=1`, and nested `metadata.lid_score` extraction downstream.
+3. **PCIe L40S & Singularity Containerization:** Single-node `TP=2` on PCIe L40S requires `NCCL_P2P_DISABLE=1`, `NCCL_IB_DISABLE=1`, and `--disable-custom-all-reduce`. Running `vllm serve` inside Singularity (`--nv --cleanenv`, `/scratch` caches, `--enable-prefix-caching`) eliminates host OS `/usr/include`/`nvcc` issues and unlocks Day-0 models, while `1× L40S FP8` (`TP=1`) removes PCIe communication overhead altogether.
 
 ---
 
-## 5. Next Queued Benchmarks (`EXP-003` Part 2 & `EXP-004`)
+## 5. Next Step: `EXP-004` Quality Judge Calibration & Full Corpus Launch
 
-1. **`lv_synth_stem_code` Bake-Off (English `FineWeb-Edu` → Latvian STEM Reasoning):**
-   * Compare `google/gemma-4-26B-A4B-it` (`1× L40S FP8`, `c=64`), `google/gemma-4-31B-it` (`2× L40S BF16`, `c=32`), and `Qwen/Qwen4-35B-A3B-FP8` (`2× L40S`, `effort=off`, `c=64`) on pass rate, truncation, `en_leak`, diacritic ratio, and `ok tok/s`.
-2. **`1× L40S FP8` Concurrency Ceiling:** Sweep `c=64` and `c=128` with `--enable-prefix-caching` on `lv_synth_textbook`.
-3. **`EXP-004` Stage 3 Quality Judge Calibration:** Grade `500` `lv_clean` docs (`0–5` rubric) to validate score spread, spot-check bucket boundaries (`<2.5` vs `2.5–4.0` vs `>=4.0`), and benchmark `mdeberta-v3-base` distillation before scoring the full `FineWeb-2 + HPLT2 + CulturaX` Latvian corpus.
+1. **`EXP-004` Stage 3 Smoke Calibration (`1× L40S FP8`):** Grade `500` `lv_clean` docs with `Gemma 4 26B-A4B-it` (`0–5` rubric) to inspect score distribution and spot-check bucket boundaries (`<2.5` vs `2.5–4.0` vs `>=4.0`), then train & benchmark `mdeberta-v3-base` validation MSE / Spearman $\rho$ / F1.
+2. **Full Phase 0B Corpus Execution:** Stage full `FineWeb-2 + HPLT2 + CulturaX` (`--overwrite`), run `datatrove` MinHash-LSH + hygiene + decontamination, distill & score the full Latvian pool, run 6-replica `1× L40S FP8` synthetic generation, and shard per-domain `RUNA0001` pools.

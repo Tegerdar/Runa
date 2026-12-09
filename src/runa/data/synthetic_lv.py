@@ -22,20 +22,25 @@ RECIPE_PROMPTS: dict[str, str] = {
     "lv_synth_textbook": (
         "Pārraksti zemāk doto materiālu kā skaidru, labi strukturētu latviešu valodas mācību "
         "līdzekļa nodaļu. Saglabā precīzus faktus, lieto dabisku un pareizu latviešu valodu ar "
-        "visām diakritiskajām zīmēm, izvairies no klišejām un nepievieno piezīmes par uzdevumu.\n\n"
+        "visām diakritiskajām zīmēm un izvairies no klišejām. Sāc uzreiz ar virsrakstu vai "
+        "saturu — nepievieno ievada frāzes ('Šeit ir...', 'Lūk...', 'Balstoties uz...') vai "
+        "piezīmes par uzdevumu.\n\n"
         "Avota teksts:\n{source}"
     ),
     "lv_synth_stem_code": (
-        "Izmantojot zemāk doto angļu valodas STEM vai koda avotu, uzraksti detalizētu skaidrojumu "
-        "un soli-pa-solim spriešanas gaitu latviešu valodā. Saglabā koda fragmentus un formulas "
-        "oriģinālajā sintaksē, bet visus skaidrojumus, mainīgo lomu aprakstus un secinājumus "
-        "raksti dabiskā, gramatiski precīzā latviešu valodā.\n\n"
+        "Izmantojot zemāk doto angļu valodas izglītojošo, STEM vai koda avotu, uzraksti "
+        "detalizētu skaidrojumu un soli-pa-solim spriešanas gaitu latviešu valodā. Saglabā koda "
+        "fragmentus un formulas oriģinālajā sintaksē, bet visus skaidrojumus, mainīgo lomu "
+        "aprakstus un secinājumus raksti dabiskā, gramatiski precīzā latviešu valodā. Sāc uzreiz "
+        "ar virsrakstu vai saturu — nepievieno ievada frāzes ('Šeit ir...', 'Lūk...', "
+        "'Balstoties uz...') vai piezīmes par uzdevumu.\n\n"
         "Avota materiāls:\n{source}"
     ),
     "lv_synth_qa": (
         "Balstoties tikai uz zemāk doto latviešu tekstu, izveido 3 līdz 5 dziļus jautājumus un "
         "izsmeļošas, loģiski pamatotas atbildes latviešu valodā. Iekļauj gan faktu pārbaudi, gan "
-        "cēloņsakarību un pielietojuma analīzi.\n\n"
+        "cēloņsakarību un pielietojuma analīzi. Sāc uzreiz ar pirmo jautājumu — nepievieno "
+        "ievada frāzes ('Šeit ir...', 'Lūk...', 'Balstoties uz sniegto tekstu...').\n\n"
         "Avota teksts:\n{source}"
     ),
 }
@@ -89,6 +94,32 @@ _EN_STOP_WORDS: frozenset[str] = frozenset(
 _FENCED_CODE_RE = re.compile(r"```.*?```", flags=re.DOTALL)
 _INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 _PROSE_WORD_RE = re.compile(r"[^\W\d_]+", flags=re.UNICODE)
+
+
+_PREAMBLE_PREFIXES: tuple[str, ...] = (
+    "šeit ir",
+    "lūk,",
+    "lūk:",
+    "balstoties uz sniegto",
+    "zemāk ir",
+    "šis materiāls nav",
+)
+
+
+def strip_assistant_preamble(text: str) -> str:
+    """Remove a single leading assistant meta-intro paragraph if present."""
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+    parts = re.split(r"\n\s*\n", cleaned, maxsplit=1)
+    if len(parts) < 2:
+        return cleaned
+    first_para, rest = parts[0].strip(), parts[1].lstrip()
+    lowered = first_para.lower()
+    if any(lowered.startswith(prefix) for prefix in _PREAMBLE_PREFIXES):
+        rest = re.sub(r"^---+\s*\n+", "", rest)
+        return rest.strip()
+    return cleaned
 
 
 def english_prose_ratio(text: str) -> float:
@@ -235,7 +266,8 @@ def _cmd_bakeoff(args: argparse.Namespace) -> int:
             ok_comp_tokens = 0
             diac_ratios: list[float] = []
             en_leaks: list[float] = []
-            for idx, (text, comp_tok, finish_reason) in enumerate(outputs):
+            for idx, (raw_text, comp_tok, finish_reason) in enumerate(outputs):
+                text = strip_assistant_preamble(raw_text)
                 ok, reason = verify_synthetic_lv_output(text)
                 en_leak = english_prose_ratio(text)
                 truncated = finish_reason == "length"
@@ -305,13 +337,14 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     def _gen_one(item: tuple[int, str]) -> tuple[int, str, bool, str]:
         idx, doc = item
         prompt = format_recipe_prompt(args.recipe, doc[: args.max_source_chars])
-        text, _ = call_vllm_generate(
+        raw_text, _ = call_vllm_generate(
             endpoint=args.endpoint,
             model=args.model,
             prompt=prompt,
             reasoning_effort=args.reasoning_effort,
             max_tokens=args.max_tokens,
         )
+        text = strip_assistant_preamble(raw_text)
         ok, reason = verify_synthetic_lv_output(text)
         return idx, text, ok, reason
 
@@ -361,7 +394,7 @@ def main(argv: list[str] | None = None) -> int:
     p_gen.add_argument("--output", required=True)
     p_gen.add_argument("--recipe", choices=tuple(RECIPE_PROMPTS), required=True)
     p_gen.add_argument("--endpoint", default="http://127.0.0.1:8000/v1")
-    p_gen.add_argument("--model", default="Qwen/Qwen4-35B-A3B-FP8")
+    p_gen.add_argument("--model", default="google/gemma-4-26B-A4B-it")
     p_gen.add_argument("--reasoning-effort", default=None)
     p_gen.add_argument("--worker-id", type=int, default=0)
     p_gen.add_argument("--num-workers", type=int, default=1)

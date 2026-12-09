@@ -3,11 +3,11 @@
 #SBATCH --partition=gpu
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --gres=gpu:2
-#SBATCH --cpus-per-task=8
-#SBATCH --mem=64G
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=48G
 #SBATCH --time=23:00:00
-#SBATCH --array=0-2
+#SBATCH --array=0-5
 #SBATCH --signal=B:USR1@120
 #SBATCH --output=logs/slurm-%x-%A_%a.out
 
@@ -30,12 +30,17 @@ fi
 
 RECIPE="${1:-lv_synth_textbook}"
 IN_PATH="${2:-$BEEGFS_ROOT/phase0b/lv_scored/lv_web_mid.jsonl}"
-MODEL="${3:-Qwen/Qwen4-35B-A3B-FP8}"
-EFFORT="${4:-low}"
-NUM_WORKERS="${SLURM_ARRAY_TASK_COUNT:-3}"
+MODEL="${3:-google/gemma-4-26B-A4B-it}"
+EFFORT="${4:-none}"
+NUM_WORKERS="${SLURM_ARRAY_TASK_COUNT:-6}"
 WORKER_ID="${SLURM_ARRAY_TASK_ID:-0}"
 PORT=$((8000 + WORKER_ID))
+TP_SIZE="${TP_SIZE:-1}"
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-8192}"
+CONCURRENCY="${CONCURRENCY:-64}"
+MAX_TOKENS="${MAX_TOKENS:-2048}"
+
+export VLLM_EXTRA_ARGS="${VLLM_EXTRA_ARGS:---quantization fp8}"
 
 VLLM_PID=""
 cleanup() {
@@ -46,7 +51,7 @@ cleanup() {
 }
 trap cleanup EXIT USR1
 
-start_vllm_server "$MODEL" "127.0.0.1" "$PORT" 2 "$MAX_MODEL_LEN"
+start_vllm_server "$MODEL" "127.0.0.1" "$PORT" "$TP_SIZE" "$MAX_MODEL_LEN"
 wait_for_vllm_health "$PORT" "$VLLM_PID"
 
 GEN_ARGS=(
@@ -57,6 +62,8 @@ GEN_ARGS=(
   --model "$MODEL"
   --worker-id "$WORKER_ID"
   --num-workers "$NUM_WORKERS"
+  --concurrency "$CONCURRENCY"
+  --max-tokens "$MAX_TOKENS"
 )
 if [[ -n "$EFFORT" && "$EFFORT" != "none" ]]; then
   GEN_ARGS+=(--reasoning-effort "$EFFORT")
