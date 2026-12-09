@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -48,6 +49,58 @@ _REFUSAL_PREFIXES: tuple[str, ...] = (
     "atvainojiet, es nevaru",
 )
 
+_EN_STOP_WORDS: frozenset[str] = frozenset(
+    {
+        "the",
+        "and",
+        "that",
+        "with",
+        "for",
+        "this",
+        "from",
+        "which",
+        "have",
+        "are",
+        "was",
+        "were",
+        "will",
+        "can",
+        "into",
+        "because",
+        "therefore",
+        "however",
+        "where",
+        "when",
+        "then",
+        "also",
+        "each",
+        "using",
+        "between",
+        "through",
+        "should",
+        "would",
+        "could",
+        "there",
+        "their",
+        "these",
+        "those",
+    }
+)
+_FENCED_CODE_RE = re.compile(r"```.*?```", flags=re.DOTALL)
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+_PROSE_WORD_RE = re.compile(r"[^\W\d_]+", flags=re.UNICODE)
+
+
+def english_prose_ratio(text: str) -> float:
+    """Return share of non-code prose words matching common English function words."""
+    stripped = _FENCED_CODE_RE.sub(" ", text)
+    stripped = _INLINE_CODE_RE.sub(" ", stripped)
+    words = _PROSE_WORD_RE.findall(stripped.lower())
+    if not words:
+        return 0.0
+    hits = sum(1 for w in words if w in _EN_STOP_WORDS)
+    return hits / float(len(words))
+
 
 def format_recipe_prompt(recipe: str, source_text: str) -> str:
     """Format a grounded synthetic generation prompt for one of the 3 Runa recipes."""
@@ -71,7 +124,7 @@ def verify_synthetic_lv_output(
     return passes_latvian_hygiene(cleaned, cfg=hygiene_cfg)
 
 
-def call_vllm_generate(
+def _call_vllm_generate_meta(
     endpoint: str,
     model: str,
     prompt: str,
@@ -79,8 +132,8 @@ def call_vllm_generate(
     max_tokens: int = 1536,
     temperature: float = 0.7,
     api_key: str = "EMPTY",
-) -> tuple[str, int]:
-    """Send a chat-completion request to a vLLM server; return `(text, completion_tokens)`."""
+) -> tuple[str, int, str]:
+    """Send a chat-completion request; return `(text, completion_tokens, finish_reason)`."""
     url = endpoint.rstrip("/") + "/chat/completions"
     payload: dict[str, Any] = {
         "model": model,
@@ -102,8 +155,33 @@ def call_vllm_generate(
     )
     with urllib.request.urlopen(req, timeout=240) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-    content = str(data["choices"][0]["message"]["content"])
+    choice = data["choices"][0]
+    raw_content = choice["message"].get("content")
+    content = raw_content if isinstance(raw_content, str) else ""
+    finish_reason = str(choice.get("finish_reason") or "")
     comp_tokens = int(data.get("usage", {}).get("completion_tokens", len(content.split())))
+    return content, comp_tokens, finish_reason
+
+
+def call_vllm_generate(
+    endpoint: str,
+    model: str,
+    prompt: str,
+    reasoning_effort: str | None = None,
+    max_tokens: int = 1536,
+    temperature: float = 0.7,
+    api_key: str = "EMPTY",
+) -> tuple[str, int]:
+    """Send a chat-completion request to a vLLM server; return `(text, completion_tokens)`."""
+    content, comp_tokens, _ = _call_vllm_generate_meta(
+        endpoint=endpoint,
+        model=model,
+        prompt=prompt,
+        reasoning_effort=reasoning_effort,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        api_key=api_key,
+    )
     return content, comp_tokens
 
 
@@ -138,12 +216,13 @@ def _cmd_bakeoff(args: argparse.Namespace) -> int:
                 ep: str = endpoint,
                 mn: str = model_name,
                 ef: str | None = effort,
-            ) -> tuple[str, int]:
-                return call_vllm_generate(
+            ) -> tuple[str, int, str]:
+                return _call_vllm_generate_meta(
                     endpoint=ep,
                     model=mn,
                     prompt=p,
                     reasoning_effort=ef,
+                    max_tokens=args.max_tokens,
                 )
 
             with ThreadPoolExecutor(max_workers=args.concurrency) as pool:
@@ -151,13 +230,22 @@ def _cmd_bakeoff(args: argparse.Namespace) -> int:
             elapsed = time.perf_counter() - t0
 
             passed = 0
+            truncated_count = 0
             total_comp_tokens = 0
+            ok_comp_tokens = 0
             diac_ratios: list[float] = []
-            for idx, (text, comp_tok) in enumerate(outputs):
+            en_leaks: list[float] = []
+            for idx, (text, comp_tok, finish_reason) in enumerate(outputs):
                 ok, reason = verify_synthetic_lv_output(text)
+                en_leak = english_prose_ratio(text)
+                truncated = finish_reason == "length"
+                if truncated:
+                    truncated_count += 1
                 if ok:
                     passed += 1
+                    ok_comp_tokens += comp_tok
                     diac_ratios.append(latvian_diacritic_ratio(text))
+                    en_leaks.append(en_leak)
                 total_comp_tokens += comp_tok
                 out_f.write(
                     json.dumps(
@@ -167,6 +255,10 @@ def _cmd_bakeoff(args: argparse.Namespace) -> int:
                             "sample_idx": idx,
                             "ok": ok,
                             "reason": reason,
+                            "finish_reason": finish_reason,
+                            "comp_tokens": comp_tok,
+                            "en_leak": round(en_leak, 4),
+                            "truncated": truncated,
                             "text": text,
                         },
                         ensure_ascii=False,
@@ -174,12 +266,18 @@ def _cmd_bakeoff(args: argparse.Namespace) -> int:
                     + "\n"
                 )
 
-            tps = total_comp_tokens / elapsed if elapsed > 0 else 0.0
-            pass_rate = (passed / float(len(outputs))) * 100.0 if outputs else 0.0
+            n_out = len(outputs)
+            raw_tps = total_comp_tokens / elapsed if elapsed > 0 else 0.0
+            ok_tps = ok_comp_tokens / elapsed if elapsed > 0 else 0.0
+            pass_rate = (passed / float(n_out)) * 100.0 if n_out else 0.0
+            trunc_rate = (truncated_count / float(n_out)) * 100.0 if n_out else 0.0
             mean_diac = sum(diac_ratios) / float(len(diac_ratios)) if diac_ratios else 0.0
+            mean_en_leak = sum(en_leaks) / float(len(en_leaks)) if en_leaks else 0.0
             print(
-                f"[bakeoff] model={model_name} effort={effort} | pass={pass_rate:.1f}% "
-                f"| diac={mean_diac:.4f} | {tps:.1f} tok/s ({elapsed:.1f}s)"
+                f"[bakeoff] model={model_name} effort={effort} recipe={args.recipe} "
+                f"conc={args.concurrency} | pass={pass_rate:.1f}% | trunc={trunc_rate:.1f}% "
+                f"| diac={mean_diac:.4f} | en_leak={mean_en_leak:.4f} "
+                f"| raw={raw_tps:.1f} tok/s | ok={ok_tps:.1f} tok/s ({elapsed:.1f}s)"
             )
     return 0
 
@@ -212,6 +310,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
             model=args.model,
             prompt=prompt,
             reasoning_effort=args.reasoning_effort,
+            max_tokens=args.max_tokens,
         )
         ok, reason = verify_synthetic_lv_output(text)
         return idx, text, ok, reason
@@ -254,6 +353,7 @@ def main(argv: list[str] | None = None) -> int:
     p_bake.add_argument("--samples", type=int, default=200)
     p_bake.add_argument("--text-field", default="text")
     p_bake.add_argument("--max-source-chars", type=int, default=4000)
+    p_bake.add_argument("--max-tokens", type=int, default=1536)
     p_bake.add_argument("--concurrency", type=int, default=16)
 
     p_gen = sub.add_parser("generate", help="Generate verified synthetic Latvian docs.")
@@ -268,6 +368,7 @@ def main(argv: list[str] | None = None) -> int:
     p_gen.add_argument("--limit", type=int, default=None)
     p_gen.add_argument("--text-field", default="text")
     p_gen.add_argument("--max-source-chars", type=int, default=4000)
+    p_gen.add_argument("--max-tokens", type=int, default=1536)
     p_gen.add_argument("--concurrency", type=int, default=32)
 
     args = parser.parse_args(argv)

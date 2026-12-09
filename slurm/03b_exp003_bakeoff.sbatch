@@ -35,6 +35,9 @@ INPUT_PATH="${5:-$BEEGFS_ROOT/phase0b/lv_clean}"
 SAMPLES="${6:-200}"
 PORT="${7:-8000}"
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-8192}"
+CONCURRENCY="${CONCURRENCY:-16}"
+MAX_TOKENS="${MAX_TOKENS:-1536}"
+RUN_TAG="${RUN_TAG:-}"
 
 VLLM_PID=""
 cleanup() {
@@ -54,9 +57,16 @@ if [[ -n "$EFFORT" && "$EFFORT" != "none" ]]; then
   MODEL_SPEC="${MODEL_SPEC}@${EFFORT}"
 fi
 
+OUT_SUFFIX=""
+if [[ -n "$RUN_TAG" ]]; then
+  OUT_SUFFIX="_${RUN_TAG}"
+fi
+
 python -m runa.data.synthetic_lv bakeoff \
   --input "$INPUT_PATH" \
-  --output "$BEEGFS_ROOT/phase0b/exp003/${RECIPE}_${SAFE_MODEL}_${EFFORT}.jsonl" \
+  --output "$BEEGFS_ROOT/phase0b/exp003/${RECIPE}_${SAFE_MODEL}_${EFFORT}${OUT_SUFFIX}.jsonl" \
   --recipe "$RECIPE" \
   --models "$MODEL_SPEC" \
-  --samples "$SAMPLES"
+  --samples "$SAMPLES" \
+  --max-tokens "$MAX_TOKENS" \
+  --concurrency "$CONCURRENCY"

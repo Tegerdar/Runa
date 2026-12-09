@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import sys
 import types
+import urllib.request
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import numpy as np
 import pytest
@@ -39,7 +40,12 @@ from runa.data.stage_sources import (
     iter_records,
     write_parquet_shards,
 )
-from runa.data.synthetic_lv import format_recipe_prompt, verify_synthetic_lv_output
+from runa.data.synthetic_lv import (
+    _call_vllm_generate_meta,
+    english_prose_ratio,
+    format_recipe_prompt,
+    verify_synthetic_lv_output,
+)
 from runa.data.tokenizer import SPECIAL_TOKENS, save_tokenizer, train_bpe_tokenizer
 
 
@@ -532,3 +538,57 @@ def test_hygiene_reads_nested_metadata_lid_score(tmp_path: Path) -> None:
     lines = [line for line in out_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert len(lines) == 1
     assert json.loads(lines[0])["metadata"]["lid_score"] == pytest.approx(0.91)
+
+
+def test_english_prose_ratio_ignores_code_blocks() -> None:
+    lv_with_code = (
+        "Šī funkcija aprēķina faktoriālu rekursīvi.\n"
+        "```python\n"
+        "def factorial(n):\n"
+        "    if n <= 1:\n"
+        "        return 1\n"
+        "    return n * factorial(n - 1)\n"
+        "```\n"
+        "Izsaucot `for item in items and the result`, mainīgais `n` tiek samazināts."
+    )
+    assert english_prose_ratio(lv_with_code) < 0.02
+
+    en_with_code = (
+        "This function computes the factorial recursively and returns the result "
+        "which can be used for testing.\n"
+        "```python\n"
+        "def factorial(n): return 1\n"
+        "```\n"
+        "When the argument is zero it will return one."
+    )
+    assert english_prose_ratio(en_with_code) > 0.15
+
+
+def test_vllm_null_content_returns_empty_and_length_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {
+        "choices": [{"message": {"content": None}, "finish_reason": "length"}],
+        "usage": {"completion_tokens": 1536},
+    }
+
+    class _FakeResp:
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return json.dumps(payload).encode()
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=240: _FakeResp())
+    content, comp_tokens, finish_reason = _call_vllm_generate_meta(
+        endpoint="http://127.0.0.1:8000/v1",
+        model="Qwen/Qwen4-35B-A3B-FP8",
+        prompt="test",
+    )
+    assert content == ""
+    assert comp_tokens == 1536
+    assert finish_reason == "length"
+    assert verify_synthetic_lv_output(content) == (False, "empty")

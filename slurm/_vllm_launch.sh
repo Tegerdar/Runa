@@ -15,6 +15,7 @@ start_vllm_server() {
     --tensor-parallel-size "$tp_size"
     --gpu-memory-utilization 0.92
     --max-model-len "$max_model_len"
+    --enable-prefix-caching
     --trust-remote-code
   )
   if [[ "$tp_size" -gt 1 ]]; then

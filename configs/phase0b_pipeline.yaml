@@ -101,6 +101,9 @@ synthetic_lv:
     - model: "google/gemma-4-26B-A4B-it"
       reasoning_effort: null
       tensor_parallel_size: 2
+    - model: "google/gemma-4-31B-it"
+      reasoning_effort: null
+      tensor_parallel_size: 2
     - model: "utter-project/EuroLLM-22B-Instruct-2512"
       reasoning_effort: null
       tensor_parallel_size: 1
