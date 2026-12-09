@@ -43,15 +43,14 @@ Running `vllm serve` inside Singularity isolates it from host OS compiler/header
 
 ```bash
 # Pull images on a CPU compute node (stages temp/cache on local /scratch):
-./slurm/submit.sh slurm/00b_pull_vllm_sif.sbatch docker://vllm/vllm-openai:latest
-./slurm/submit.sh slurm/00b_pull_vllm_sif.sbatch docker://vllm/vllm-openai:qwen4
+./slurm/submit.sh --mem=32G slurm/00b_pull_vllm_sif.sbatch docker://vllm/vllm-openai:latest
+./slurm/submit.sh --mem=32G slurm/00b_pull_vllm_sif.sbatch docker://vllm/vllm-openai:qwen4
 
 # Optionally set VLLM_SIF in slurm/cluster.env, or pass it per-job:
-VLLM_SIF="$HOME/runa_data/containers/vllm-openai_qwen4.sif" \
-  ./slurm/submit.sh slurm/03b_exp003_bakeoff.sbatch Qwen/Qwen4-35B-A3B-FP8 2 low lv_synth_textbook
-
 VLLM_SIF="$HOME/runa_data/containers/vllm-openai_latest.sif" \
-  ./slurm/submit.sh slurm/03b_exp003_bakeoff.sbatch google/gemma-4-26B-A4B-it 2 none lv_synth_textbook
+  VLLM_EXTRA_ARGS="--quantization fp8" CONCURRENCY=64 \
+  ./slurm/submit.sh --gres=gpu:1 --cpus-per-task=4 --mem=48G \
+  slurm/03b_exp003_bakeoff.sbatch google/gemma-4-26B-A4B-it 1 none lv_synth_textbook
 ```
 
 ## 2. Smoke Test Before Full Corpus Runs (Recommended)
@@ -68,9 +67,9 @@ jid1=$(./slurm/submit.sh --parsable --dependency=afterok:$jid0 --cpus-per-task=8
 
 Submit everything through `./slurm/submit.sh` (sources `slurm/cluster.env` and passes `--account="$SLURM_ACCOUNT"`):
 
-1. **Stage raw Latvian web Parquets (`FineWeb-2`, `HPLT2.0`, `CulturaX`, `MADLAD-400`):**
+1. **Stage raw Latvian web Parquets (`FineWeb-2`, `HPLT2.0`, `CulturaX`; pass `--overwrite` if replacing smoke data):**
    ```bash
-   jid0=$(./slurm/submit.sh --parsable slurm/00_stage_sources.sbatch --buckets latvian_web)
+   jid0=$(./slurm/submit.sh --parsable slurm/00_stage_sources.sbatch --buckets latvian_web --overwrite --skip-unavailable)
    ```
 2. **Global MinHash-LSH dedup + Gopher filters (runs locally on 1 fat `cpu` node with `/scratch`):**
    ```bash
@@ -80,24 +79,27 @@ Submit everything through `./slurm/submit.sh` (sources `slurm/cluster.env` and p
    ```bash
    jid2=$(./slurm/submit.sh --parsable --dependency=afterok:$jid1 slurm/02_hygiene_decontam.sbatch)
    ```
-4. **EXP-003 Synthetic Generator Bake-Off (`2× L40S`, run after `lv_clean` has docs):**
+4. **EXP-003 Synthetic Generator Bake-Off (`1× L40S FP8` winner locked: `google/gemma-4-26B-A4B-it`):**
    ```bash
-   ./slurm/submit.sh slurm/03b_exp003_bakeoff.sbatch Qwen/Qwen4-35B-A3B-FP8 2 low lv_synth_textbook
-   ./slurm/submit.sh slurm/03b_exp003_bakeoff.sbatch google/gemma-4-26B-A4B-it 2 none lv_synth_textbook
-   ./slurm/submit.sh slurm/03b_exp003_bakeoff.sbatch utter-project/EuroLLM-22B-Instruct-2512 1 none lv_synth_textbook
+   VLLM_SIF="$HOME/runa_data/containers/vllm-openai_latest.sif" \
+     VLLM_EXTRA_ARGS="--quantization fp8" CONCURRENCY=128 \
+     ./slurm/submit.sh --gres=gpu:1 --cpus-per-task=4 --mem=48G \
+     slurm/03b_exp003_bakeoff.sbatch google/gemma-4-26B-A4B-it 1 none lv_synth_textbook
    ```
-5. **Distilled Quality Classifier (`judge` 80k → `train` mDeBERTa → `score` into `lv_web_mid` / `lv_web_hq`):**
+5. **Distilled Quality Classifier (`judge` 80k on `1× L40S FP8` → `train` `xlm-roberta-base` → `score` into `lv_web_mid` / `lv_web_hq`):**
    ```bash
-   jid3=$(./slurm/submit.sh --parsable --dependency=afterok:$jid2 slurm/04_quality_distill_and_score.sbatch judge)
-   jid4=$(./slurm/submit.sh --parsable --dependency=afterok:$jid3 --gres=gpu:1 --cpus-per-task=4 --mem=32G slurm/04_quality_distill_and_score.sbatch train)
-   jid5=$(./slurm/submit.sh --parsable --dependency=afterok:$jid4 --gres=gpu:1 --cpus-per-task=4 --mem=32G slurm/04_quality_distill_and_score.sbatch score)
+   jid3=$(VLLM_SIF="$HOME/runa_data/containers/vllm-openai_latest.sif" \
+     ./slurm/submit.sh --parsable --dependency=afterok:$jid2 slurm/04_quality_distill_and_score.sbatch judge)
+   jid4=$(./slurm/submit.sh --parsable --dependency=afterok:$jid3 slurm/04_quality_distill_and_score.sbatch train)
+   jid5=$(./slurm/submit.sh --parsable --dependency=afterok:$jid4 slurm/04_quality_distill_and_score.sbatch score)
    ```
-6. **Synthetic Latvian Amplification (`array=0-2` across the 3 L40S nodes):**
+6. **Synthetic Latvian Amplification (6× `1× L40S FP8` replicas via `--array=0-5` across 3 GPU nodes):**
    ```bash
-   ./slurm/submit.sh --dependency=afterok:$jid5 slurm/05_synthetic_lv_array.sbatch lv_synth_textbook "$HOME/runa_data/phase0b/lv_scored/lv_web_mid.jsonl"
+   VLLM_SIF="$HOME/runa_data/containers/vllm-openai_latest.sif" \
+     ./slurm/submit.sh --dependency=afterok:$jid5 slurm/05_synthetic_lv_array.sbatch lv_synth_textbook "$HOME/runa_data/phase0b/lv_scored/lv_web_mid.jsonl"
    ```
 7. **Stage Curated / EN / Code + Build `RUNA0001` Binary Shards:**
    ```bash
-   ./slurm/submit.sh slurm/00_stage_sources.sbatch --buckets latvian_curated english code
+   ./slurm/submit.sh slurm/00_stage_sources.sbatch --buckets latvian_curated english code --overwrite --skip-unavailable
    ./slurm/submit.sh slurm/06_build_domain_shards.sbatch lv_web_hq "$HOME/runa_data/phase0b/lv_scored/lv_web_hq.jsonl"
    ```

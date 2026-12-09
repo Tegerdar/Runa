@@ -31,9 +31,10 @@ Instead of chaining unverified attention/depth changes ahead of Engram, we test 
 
 ## Status & Roadmap
 
-* **Current Status:** `Phase 0 / Latvian tokenizer & data pipeline`
+* **Current Status:** `Phase 0B calibrated & E2E verified on L40S SLURM cluster — ready for full corpus production & Phase 1 (model + train)`
 * **Blueprint:** See [ROADMAP.md](ROADMAP.md) for the full phased plan (Phases 0–4), directory layout, and hardware matrix.
-* **Design Rationale:** See [ADR-001 — Engram-First Training Plan & Ablation Redesign](docs/architecture/001_training_plan_and_ablation_redesign.md) for why we changed the ablation order, how mechanisms interact, and how we address data/eval/post-training gaps.
+* **Design Rationale:** See [ADR-001 — Engram-First Training Plan & Ablation Redesign](docs/architecture/001_training_plan_and_ablation_redesign.md), [ADR-002 — Phase 0B Flagship Data Pipeline Spec](docs/architecture/002_phase0b_data_pipeline_spec.md), and [ADR-003 — Tokenizer Frontier Research & Upgrade Plan](docs/architecture/003_tokenizer_frontier_research_and_upgrade_plan.md).
+* **Cluster Runbook:** See [slurm/README.md](slurm/README.md) for Singularity container setup and ordered SLURM execution.
 
 ## Phase 0 Quickstart (CPU)
 
@@ -44,20 +45,23 @@ python3 -m venv .venv
 # 1. Inspect live FineWeb-2 (lvs_Latn), Latvian Wikipedia, FineWeb-Edu, and Python samples
 .venv/bin/python -m runa.data.inspect_samples --config configs/phase0_data.yaml --samples 3
 
-# 2. Train the 32k Latvian-first BPE tokenizer
-.venv/bin/python -m runa.data.train_tokenizer --config configs/phase0_data.yaml --output data/tokenizer/runa_32k.json
+# 2. Train the 49k Latvian-first BPE tokenizer (byte-weighted 70/20/10)
+.venv/bin/python -m runa.data.train_tokenizer --config configs/phase0_data.yaml --output data/tokenizer/runa_49k.json
 
 # 3. Benchmark fertility & Engram canonical compression (optionally vs HF tokenizers)
-.venv/bin/python -m runa.data.eval_tokenizer --tokenizer data/tokenizer/runa_32k.json --hf-compare Qwen/Qwen2.5-0.5B
+.venv/bin/python -m runa.data.eval_tokenizer --tokenizer data/tokenizer/runa_49k.json --hf-compare Qwen/Qwen2.5-0.5B
 
 # 4. Build train/val binary token shards + manifest.json
-.venv/bin/python -m runa.data.build_shards --config configs/phase0_data.yaml --tokenizer data/tokenizer/runa_32k.json --output-dir data/shards
+.venv/bin/python -m runa.data.build_shards --config configs/phase0_data.yaml --tokenizer data/tokenizer/runa_49k.json --output-dir data/shards
 ```
 
 ## Experiment Log
 
 * Index: [docs/experiments/README.md](docs/experiments/README.md)
-* Latest: [EXP-000 — Phase 0 32k Latvian BPE Tokenizer vs Qwen2.5-0.5B](docs/experiments/000_phase0_tokenizer_benchmark.md) (`1.90` vs `3.40` LV fertility, `4.13` vs `2.31` LV bytes/token, `-21.9%` Engram canonical reduction).
+* `EXP-002`: [Production 49k Tokenizer vs Qwen4 & Qwen2.5](docs/experiments/002_phase0_runa49k_production_tokenizer.md) (`1.616` vs `2.833` LV holdout fertility — `1.75×` fewer tokens than `Qwen4-35B-A3B` at `5.05×` smaller vocab; `4.929` LV B/tok).
+* `EXP-002b/002c`: [R2 Regex & Space-Cap Tokenizer Ablations](docs/experiments/004_phase0_tokenizer_indent_cap_ablation.md) (`R2_sp12` cuts `PunctWords` `1,694 → 3` and recovers `+0.215` Code B/tok with zero LV loss).
+* `EXP-003`: [Phase 0B Cluster E2E Smoke & Synthetic LV Bake-Off](docs/experiments/005_phase0b_cluster_e2e_and_synthetic_bakeoff.md) (`Stage 0→1→2→6` verified; `google/gemma-4-26B-A4B-it` on `1× L40S FP8` locked at **`930.6 ok tok/s/GPU`**, `~482M` tok/day across 6 replicas).
+* `EXP-004`: [Quality Judge & Distilled Scorer Calibration](docs/experiments/006_phase0b_quality_judge_and_scorer_calibration.md) (`Gemma 4 FP8` judge at `25.3 docs/s`, `0` unparsed; `xlm-roberta-base` beat collapsed `mdeberta-v3-base`, `spearman_rho=0.7143`).
 
 ## License
 
