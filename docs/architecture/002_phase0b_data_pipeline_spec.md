@@ -38,8 +38,8 @@ We split responsibilities cleanly between **`datatrove`** (heavy distributed SLU
    * **Benchmark Decontamination:** Computes 13-word `blake2b` shingle hashes after `NFC` + lowercase normalization **with Latvian diacritics strictly preserved** (`māja` $\neq$ `maja`), stripping any training document matching `Belebele (lvs_Latn)`, `FLORES (EN↔LV)`, `Global-MMLU`, or held-out validation splits.
 3. **Stage 3 — Distilled Quality Classifier ([quality_scorer.py](../../src/runa/data/quality_scorer.py)):**
    * Follows the `FineWeb-Edu` distillation recipe:
-     1. `judge`: Score `50k–100k` deduplicated Latvian documents on a `0–5` rubric via vLLM on `2× L40S`.
-     2. `train`: Fine-tune `microsoft/mdeberta-v3-base` (or `xlm-roberta-base`) as a regression scorer.
+     1. `judge`: Score `50k–100k` deduplicated Latvian documents on a `0–5` rubric via vLLM on `1× L40S` (`FP8`).
+     2. `train`: Fine-tune `xlm-roberta-base` as a regression scorer (`microsoft/mdeberta-v3-base` collapsed in `bf16` during `EXP-004`).
      3. `score`: Infer scores over the full Latvian pool in `bf16`, partitioning into **`lv_web_mid`** (`2.5 <= score < 4.0`, Stable) and **`lv_web_hq`** (`score >= 4.0`, Stable + Cooldown). Documents `< 2.5` are discarded.
 4. **Stage 4 — Synthetic Latvian Bake-Off (`EXP-003`) & Amplification ([synthetic_lv.py](../../src/runa/data/synthetic_lv.py)):**
    * **Generator Bake-Off (`EXP-003`):** Compare **`Qwen/Qwen4-35B-A3B-FP8`** (Apache 2.0, `3.8B` active MoE, adjustable `reasoning_effort` = `"off"`/`"low"`/`"high"`/`"xhigh"`, `TP=2` on `2× L40S`), **`google/gemma-4-26B-A4B-it`** (Apache 2.0, `~4B` active MoE, `TP=2`), and **`utter-project/EuroLLM-22B-Instruct-2512`** (Apache 2.0 EU/Latvian specialist, `2× 1-GPU` replicas per node) on identical grounded prompts, measuring Latvian grammar naturalness, diacritic integrity, and tokens/sec.

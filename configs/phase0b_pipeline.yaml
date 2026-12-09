@@ -89,7 +89,7 @@ decontamination:
 quality_scorer:
   judge_sample_docs: 80000
   judge_model: "google/gemma-4-26B-A4B-it"
-  backbone_model: "microsoft/mdeberta-v3-base"
+  backbone_model: "xlm-roberta-base"
   mid_threshold: 2.5
   hq_threshold: 4.0
 

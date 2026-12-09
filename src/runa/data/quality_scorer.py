@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import re
 import time
 import urllib.request
@@ -216,6 +217,7 @@ def _cmd_train(args: argparse.Namespace) -> int:
         for line in Path(args.input).read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
+    random.Random(args.seed).shuffle(rows)
     split_idx = max(1, int(len(rows) * 0.95))
     train_rows, val_rows = rows[:split_idx], rows[split_idx:]
 
@@ -245,6 +247,9 @@ def _cmd_train(args: argparse.Namespace) -> int:
         per_device_eval_batch_size=args.batch_size,
         num_train_epochs=args.epochs,
         learning_rate=args.lr,
+        warmup_ratio=0.05,
+        weight_decay=0.01,
+        seed=args.seed,
         bf16=torch.cuda.is_available(),
         eval_strategy="epoch" if val_rows else "no",
         save_strategy="epoch",
@@ -321,6 +326,7 @@ def _cmd_score(args: argparse.Namespace) -> int:
                 counts["dropped"] += 1
         batch.clear()
 
+    t0 = time.perf_counter()
     with (
         mid_path.open("w", encoding="utf-8") as mid_f,
         hq_path.open("w", encoding="utf-8") as hq_f,
@@ -332,7 +338,10 @@ def _cmd_score(args: argparse.Namespace) -> int:
                 _flush_batch(mid_f, hq_f)
         _flush_batch(mid_f, hq_f)
 
-    print(f"Scored corpus -> {counts}")
+    elapsed = time.perf_counter() - t0
+    total = counts["dropped"] + counts["mid"] + counts["hq"]
+    dps = total / elapsed if elapsed > 0 else 0.0
+    print(f"Scored corpus -> {counts} ({total} docs in {elapsed:.1f}s, {dps:.1f} docs/s)")
     return 0
 
 
@@ -354,11 +363,12 @@ def main(argv: list[str] | None = None) -> int:
     p_train = sub.add_parser("train", help="Fine-tune regression scorer on judged docs.")
     p_train.add_argument("--input", required=True)
     p_train.add_argument("--output-dir", required=True)
-    p_train.add_argument("--backbone", default="microsoft/mdeberta-v3-base")
+    p_train.add_argument("--backbone", default="xlm-roberta-base")
     p_train.add_argument("--batch-size", type=int, default=32)
-    p_train.add_argument("--epochs", type=int, default=2)
+    p_train.add_argument("--epochs", type=int, default=3)
     p_train.add_argument("--lr", type=float, default=2e-5)
     p_train.add_argument("--max-length", type=int, default=512)
+    p_train.add_argument("--seed", type=int, default=42)
 
     p_score = sub.add_parser("score", help="Score JSONL docs into lv_web_mid and lv_web_hq.")
     p_score.add_argument("--input", required=True)

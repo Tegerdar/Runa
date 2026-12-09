@@ -35,7 +35,7 @@ TP_SIZE="${TP_SIZE:-1}"
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-8192}"
 JUDGE_LIMIT="${JUDGE_LIMIT:-80000}"
 CONCURRENCY="${CONCURRENCY:-64}"
-BACKBONE="${BACKBONE:-microsoft/mdeberta-v3-base}"
+BACKBONE="${BACKBONE:-xlm-roberta-base}"
 OUT_TAG="${OUT_TAG:-}"
 
 export VLLM_EXTRA_ARGS="${VLLM_EXTRA_ARGS:---quantization fp8}"
