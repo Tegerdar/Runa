@@ -103,3 +103,19 @@ Submit everything through `./slurm/submit.sh` (sources `slurm/cluster.env` and p
    ./slurm/submit.sh slurm/00_stage_sources.sbatch --buckets latvian_curated english code --overwrite --skip-unavailable
    ./slurm/submit.sh slurm/06_build_domain_shards.sbatch lv_web_hq "$HOME/runa_data/phase0b/lv_scored/lv_web_hq.jsonl"
    ```
+
+## 4. `EXP-005b`: Problem 1 Multi-Node L40S Scaling & Admin Fabric Benchmarks
+
+Benchmark `fsdp2_bf16` (Baseline), `hsdp_gradaccum_fp8` (Solution 1B), `diloco_ddp_fp8` / `streaming_diloco_ddp_fp8` (Solution 1A), and `fabric_audit` (Solution 1C) on your real `2× L40S` or upcoming `4× L40S` nodes:
+
+```bash
+# 1. Admin PCIe P2P / RoCEv2 fabric audit across 2 nodes (currently 2x L40S/node):
+./slurm/submit.sh slurm/07b_bench_problem1_net_admin.sbatch
+
+# 2. Multi-node training throughput & MFU benchmark (1B active preset):
+./slurm/submit.sh slurm/07_bench_problem1_gpu.sbatch 1b 2048 4 30
+
+# 3. Once 4x L40S nodes are online, override --gres=gpu:4 (and optionally --nodes=3):
+./slurm/submit.sh --nodes=2 --gres=gpu:4 slurm/07b_bench_problem1_net_admin.sbatch
+./slurm/submit.sh --nodes=2 --gres=gpu:4 slurm/07_bench_problem1_gpu.sbatch 1b 2048 4 30
+```

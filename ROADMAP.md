@@ -8,7 +8,7 @@ This project is an **open AI architecture & HPC experimentation lab** using a **
 * **Resource assumption:** GPU hours are effectively unlimited, making **Latvian data quality, clean isolation of mechanisms, and BPB-vs-MFU Pareto efficiency**—rather than raw compute—our binding constraints.
 * **Testbed:** Training a genuinely capable Latvian-native SLM rather than toy English-only runs.
 * **Core rule:** Isolate **one architectural variable or targeted synergy at a time** against a rock-solid baseline on the exact same tokenizer, data shards, and FLOP budget.
-* **Architecture & Training Rationale:** See [ADR-001 — Engram-First Training Plan & Ablation Redesign](docs/architecture/001_training_plan_and_ablation_redesign.md).
+* **Architecture & Training Rationale:** See [ADR-001 — Engram-First Training Plan & Ablation Redesign](docs/architecture/001_training_plan_and_ablation_redesign.md) and [ADR-004 — Critical Audit & Scaling Remediation](docs/architecture/004_critical_audit_and_scaling_remediation.md).
 
 ## 2. Target Specification
 
@@ -86,6 +86,6 @@ Rather than chaining unverified attention/depth changes ahead of Engram, we isol
 | GPU | Capabilities / Limits | Role in This Project |
 | :--- | :--- | :--- |
 | **V100** (16/32GB) | No native `bf16`, no FlashAttention-2 | Evaluations, dataset filtering/classification, tiny `fp32` sanity checks only |
-| **L40S** (48GB, PCIe) | Native `bf16` + `fp8`, FlashAttention-2, PCIe interconnect | Fast single-GPU / single-node ablations (`100M–300M`) and synthetic data prep; avoid multi-node TP |
+| **L40S** (`2×` & `4×`/node, PCIe) | Native `bf16` + `fp8` (`733 TFLOP/s`), FlashAttention-2, 48 GB GDDR6, PCIe/Ethernet (no NVLink/IB) | Primary cluster hardware: `1× L40S FP8` synthetic workers (`~931 tok/s/GPU`), `4× L40S` ablations (`150M–300M`), and heterogeneous multi-node training (`300M–1B`) via intra-node DDP/HSDP (`torchao` FP8) + inter-node DiLoCo / Streaming DiLoCo |
 | **A100** (40/80GB, NVLink) | `bf16`, FlashAttention-2, fast NVLink/IB | Multi-GPU & multi-node FSDP2 scaling tests (`300M–1B`) |
 | **H200** (141GB HBM3e) | Native `fp8`, FlashAttention-3, massive HBM3e bandwidth/capacity | Flagship pretraining run with large micro-batches and HBM-resident / prefetched Engram tables |

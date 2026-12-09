@@ -31,9 +31,9 @@ Instead of chaining unverified attention/depth changes ahead of Engram, we test 
 
 ## Status & Roadmap
 
-* **Current Status:** `Phase 0B calibrated & E2E verified on L40S SLURM cluster — ready for full corpus production & Phase 1 (model + train)`
+* **Current Status:** `Phase 0B critical audit complete (ADR-004) — running EXP-005 Problem 1 scaling & L40S fabric benchmarks before full corpus sharding & Phase 1`
 * **Blueprint:** See [ROADMAP.md](ROADMAP.md) for the full phased plan (Phases 0–4), directory layout, and hardware matrix.
-* **Design Rationale:** See [ADR-001 — Engram-First Training Plan & Ablation Redesign](docs/architecture/001_training_plan_and_ablation_redesign.md), [ADR-002 — Phase 0B Flagship Data Pipeline Spec](docs/architecture/002_phase0b_data_pipeline_spec.md), and [ADR-003 — Tokenizer Frontier Research & Upgrade Plan](docs/architecture/003_tokenizer_frontier_research_and_upgrade_plan.md).
+* **Design Rationale:** See [ADR-001 — Engram-First Training Plan & Ablation Redesign](docs/architecture/001_training_plan_and_ablation_redesign.md), [ADR-002 — Phase 0B Flagship Data Pipeline Spec](docs/architecture/002_phase0b_data_pipeline_spec.md), [ADR-003 — Tokenizer Frontier Research & Upgrade Plan](docs/architecture/003_tokenizer_frontier_research_and_upgrade_plan.md), and [ADR-004 — Critical Audit & Scaling Remediation](docs/architecture/004_critical_audit_and_scaling_remediation.md).
 * **Cluster Runbook:** See [slurm/README.md](slurm/README.md) for Singularity container setup and ordered SLURM execution.
 
 ## Phase 0 Quickstart (CPU)
@@ -62,6 +62,7 @@ python3 -m venv .venv
 * `EXP-002b/002c`: [R2 Regex & Space-Cap Tokenizer Ablations](docs/experiments/004_phase0_tokenizer_indent_cap_ablation.md) (`R2_sp12` cuts `PunctWords` `1,694 → 3` and recovers `+0.215` Code B/tok with zero LV loss).
 * `EXP-003`: [Phase 0B Cluster E2E Smoke & Synthetic LV Bake-Off](docs/experiments/005_phase0b_cluster_e2e_and_synthetic_bakeoff.md) (`Stage 0→1→2→6` verified; `google/gemma-4-26B-A4B-it` on `1× L40S FP8` locked at **`930.6 ok tok/s/GPU`**, `~482M` tok/day across 6 replicas).
 * `EXP-004`: [Quality Judge & Distilled Scorer Calibration](docs/experiments/006_phase0b_quality_judge_and_scorer_calibration.md) (`Gemma 4 FP8` judge at `25.3 docs/s`, `0` unparsed; `xlm-roberta-base` beat collapsed `mdeberta-v3-base`, `spearman_rho=0.7143`).
+* `EXP-005`: [Problem 1 Data-Supply, Fleet & Multi-Node L40S Scaling Benchmarks](docs/experiments/007_exp005_problem1_scaling_benchmark.md) (Muennighoff effective-token & `6/14/22 L40S` fleet audit + turnkey SLURM `DiLoCo`/`HSDP`/`fabric_audit` GPU suite).
 
 ## License
 
